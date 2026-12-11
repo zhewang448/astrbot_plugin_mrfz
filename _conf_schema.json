@@ -32,6 +32,30 @@
       "options": ["方言", "中文", "日语", "英语", "韩语", "意语", "俄语", "德语", "西班牙语", "法语"],
       "default": ["方言", "中文", "日语"]
   },
+  "show_voice_text": {
+      "description": "播放语音时附带台词",
+      "type": "bool",
+      "hint": "使用缓存的 PRTS 台词。猜干员游戏不显示答案提示。",
+      "default": false
+  },
+  "normalize_volume": {
+      "description": "播放时均衡音量",
+      "type": "bool",
+      "hint": "对 16 位 PCM WAV 按均方根调整音量并限制峰值，不修改原录音。其他格式保留原音量。",
+      "default": false
+  },
+  "trigger_cooldown": {
+      "description": "自定义触发词冷却（秒）",
+      "type": "int",
+      "hint": "每个用户在每个会话单独计算，0 表示关闭，最大 3600。",
+      "default": 3
+  },
+  "disabled_trigger_sessions": {
+      "description": "停用快捷触发的会话",
+      "type": "list",
+      "hint": "按行填入完整 SID，如 bot:GroupMessage:12345。显式播放命令不受影响。",
+      "default": []
+  },
   "page_style": {
       "description": "管理页面样式",
       "type": "string",

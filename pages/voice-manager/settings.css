@@ -14,6 +14,10 @@
 .settings-section h3 { font-size: 16px; margin: 0 0 16px; }
 .settings-toggle, .settings-style { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; }
 .settings-form input[type="checkbox"] { width: 18px; height: 18px; flex: 0 0 18px; accent-color: var(--accent, var(--cyan)); }
+.settings-form input[type="number"], .settings-form textarea { box-sizing: border-box; color: inherit; font: inherit; border: 1px solid var(--line-strong); background: var(--surface); border-radius: 4px; padding: 8px; }
+.settings-form input[type="number"] { width: 6em; flex-shrink: 0; }
+.settings-sessions { display: grid; gap: 10px; padding-top: 10px; }
+.settings-sessions textarea { width: 100%; min-width: 0; resize: vertical; }
 .settings-language-field legend { padding: 16px 0 12px; }
 .settings-language-checks { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px 16px; }
 .settings-language-checks label { display: flex; align-items: center; gap: 8px; min-height: 36px; }
@@ -23,7 +27,7 @@
 .settings-order-actions button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; }
 .settings-add { display: flex; align-items: center; gap: 16px; margin-top: 16px; }
 .settings-form a { color: var(--accent, var(--cyan)); display: inline-block; margin-top: 12px; }
-.settings-form :is(button, select, input, a):focus-visible { outline: 2px solid var(--accent, var(--cyan)); outline-offset: 3px; }
+.settings-form :is(button, select, input, textarea, a):focus-visible { outline: 2px solid var(--accent, var(--cyan)); outline-offset: 3px; }
 @media (max-width: 600px) {
   .settings-language-checks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .settings-actions { width: 100%; }

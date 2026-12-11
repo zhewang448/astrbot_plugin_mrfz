@@ -1,0 +1,261 @@
+.vl {
+  --vl-c: var(--accent, var(--yellow));
+  color: var(--ink, var(--text));
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  max-width: 1160px;
+  margin: auto;
+}
+.vl [hidden] {
+  display: none !important;
+}
+.vl h2,
+.vl h3 {
+  margin: 0;
+  font-weight: 650;
+}
+.vl h2 {
+  font-size: 23px;
+}
+.vl h3 {
+  font-size: 17px;
+}
+.vl-head,
+.vl-bar,
+.vl article,
+.vl-actions,
+.vl-tabs,
+.vl-search,
+.vl-track {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.vl-head,
+.vl article,
+.vl-bar,
+.vl-track {
+  justify-content: space-between;
+}
+.vl-head {
+  margin-bottom: 22px;
+}
+.vl button,
+.vl input,
+.vl select,
+.vl-retry {
+  background: var(--surface);
+  color: inherit;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  font: inherit;
+  padding: 8px 12px;
+  min-height: 38px;
+  min-width: 0;
+  max-width: 100%;
+  transition:
+    background 0.18s,
+    border-color 0.18s,
+    transform 0.18s;
+}
+.vl button,
+.vl-retry {
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vl button:hover,
+.vl-retry:hover {
+  border-color: var(--vl-c);
+  transform: translateY(-1px);
+}
+.vl button:active {
+  transform: scale(0.97);
+}
+.vl button:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+.vl .vl-accent,
+.vl button[aria-pressed="true"] {
+  color: var(--accent-ink, var(--yellow-ink));
+  background: var(--vl-c);
+  border-color: transparent;
+  font-weight: 600;
+}
+.vl button[aria-pressed="false"] {
+  background: none;
+  border-color: transparent;
+}
+.vl-search input {
+  flex: 1;
+  min-width: 140px;
+}
+.vl-search {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 20px;
+}
+.vl-bar {
+  min-height: 64px;
+  padding: 12px 0;
+}
+.vl article,
+.vl section,
+.vl details {
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+}
+.vl article > div:first-child,
+.vl-player .vl-track {
+  flex: 1 1 265px;
+  min-width: 0;
+}
+.vl p,
+.vl span {
+  color: var(--muted, var(--ink-muted));
+  line-height: 1.65;
+}
+.vl article p {
+  margin: 5px 0 0;
+  color: inherit;
+}
+.vl article b {
+  margin-right: 10px;
+  font-size: 15px;
+}
+.vl article {
+  animation: voiceIn 0.34s both cubic-bezier(0.2, 0.75, 0.3, 1);
+  animation-delay: calc(var(--i, 0) * 24ms);
+}
+.vl summary {
+  cursor: pointer;
+  font-size: 16px;
+}
+.vl summary span {
+  font-size: 13px;
+  padding-left: 6px;
+}
+.vl details[open] summary,
+.vl section h3 {
+  margin-bottom: 18px;
+}
+.vl details .vl-actions {
+  margin-bottom: 10px;
+}
+.vl dialog {
+  width: min(425px, 92vw);
+  background: var(--surface);
+  color: inherit;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  padding: 24px;
+  max-height: 85dvh;
+}
+.vl dialog[open] {
+  animation: voiceIn 0.22s both;
+}
+.vl dialog::backdrop {
+  background: #07101788;
+  backdrop-filter: blur(6px);
+}
+.vl dialog label {
+  display: grid;
+  gap: 6px;
+  padding: 8px 0;
+}
+.vl dialog h3 {
+  margin-bottom: 16px;
+}
+.vl dialog .vl-actions {
+  justify-content: flex-end;
+}
+.vl dialog [role="alert"] {
+  color: var(--damaged, var(--red));
+}
+.vl-player {
+  position: sticky;
+  top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 15px;
+  background: #12212d;
+  color: #f3fafb;
+  z-index: 3;
+  border-radius: 10px;
+  margin: 12px 0 20px;
+  padding: 15px;
+  box-shadow: 0 10px 28px #09152524;
+  animation: voiceIn 0.28s both;
+}
+.vl-player canvas {
+  width: min(30%, 340px);
+  height: 42px;
+}
+.vl-player audio {
+  width: min(265px, 100%);
+  height: 36px;
+}
+.vl-player span {
+  color: #9fdacd;
+  font-variant-numeric: tabular-nums;
+}
+.vl-player button {
+  background: transparent;
+  border-color: #758894;
+}
+@keyframes voiceIn {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (max-width: 680px) {
+  .vl-tabs {
+    gap: 0;
+    width: 100%;
+  }
+  .vl-tabs button {
+    font-size: 13px;
+    flex: auto;
+    padding: 7px 3px;
+  }
+  .vl-search input {
+    flex-basis: 100%;
+  }
+  .vl-search select,
+  .vl-search button {
+    flex: auto;
+  }
+  .vl-player {
+    gap: 8px;
+  }
+  .vl-player canvas {
+    width: 100%;
+    height: 28px;
+  }
+  .vl-player audio {
+    flex: 1;
+    min-width: 0;
+  }
+  .vl article .vl-actions {
+    gap: 6px;
+  }
+  .vl article button {
+    padding: 6px 9px;
+  }
+  .vl-actions input {
+    width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vl * {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}

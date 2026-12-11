@@ -22,6 +22,7 @@ const {
   archiveOptions,
 } = window.VoiceCommon;
 let settings;
+let library;
 
 const VOICE_TYPES = [
   "任命助理",
@@ -110,6 +111,7 @@ function setConnection(connected, label) {
 }
 
 function switchView(view) {
+  if (view !== "library") library?.stop();
   state.view = view;
   $$(".nav-item").forEach((button) => {
     button.classList.toggle("is-active", button.dataset.view === view);
@@ -128,6 +130,7 @@ function switchView(view) {
     bindings: loadBindings,
     aliases: loadAliases,
     recovery: loadRecovery,
+    library: () => library.load(),
     settings: () => settings.load(),
   };
   loaders[view]?.().catch(() => {});
@@ -586,9 +589,10 @@ function renderTasks(items) {
             <p>${escapeHtml(item.message || "等待执行")} · ${escapeHtml(
               formatDate(item.createdAt),
             )}</p>
+            ${window.VoiceLibrary.taskDetails(item)}
           </div>
           <div>
-            <span class="task-status ${escapeHtml(item.status)}">${escapeHtml(item.status)}</span>
+            <span class="task-status ${escapeHtml(item.status)}">${escapeHtml(item.status === "partial" ? "部分完成" : item.status)}</span>
             ${
               ["queued", "running"].includes(item.status)
                 ? `<button class="text-button" data-cancel-task="${escapeHtml(item.id)}">取消</button>`
@@ -1166,6 +1170,7 @@ async function initialize() {
   await bridge.ready();
   document.title = bridge.t?.("pages.voice-manager.title", "语音档案控制台") || "语音档案控制台";
   renderLanguages();
+  library = window.VoiceLibrary({ bridge, root: $("#view-library"), stopAudio, toast, switchView, loadTasks });
   settings = window.VoiceSettings({ bridge, root: $("#view-settings"), onChange: applyFetchDefaults });
   bindEvents();
   // 配置和概览互不依赖，一起加载，首屏不必多等一次往返。

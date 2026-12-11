@@ -35,6 +35,7 @@ BRIDGE = """(() => {
   window.testPosts = [];
   window.testSettings = {
     config: {auto_download:true, allow_public_auto_download:true, auto_download_skin:true,
+      show_voice_text:false, normalize_volume:false, trigger_cooldown:3, disabled_trigger_sessions:[],
       default_language_rank:['\u65b9\u8a00','\u4e2d\u6587','\u65e5\u8bed','\u82f1\u8bed','\u97e9\u8bed','\u610f\u8bed'],
       auto_download_language:['\u65b9\u8a00','\u4e2d\u6587','\u65e5\u8bed'], page_style:'modern'},
     revision: 'initial',
@@ -44,7 +45,7 @@ BRIDGE = """(() => {
     ready: async () => {},
     apiGet: async (route) => {
       if (route === 'page/config') return structuredClone(testSettings);
-      if (route === 'page/overview') return { version: '3.8.3', summary: {} };
+      if (route === 'page/overview') return { version: '4.0.0', summary: {} };
       if (route === 'page/archive') return {
         character: 'Operator', language: 'fr', availableLanguages: ['fy','cn','jp','us','kr','it','ru','de','es','fr'],
         voices: [], packages: [], permissions: {}
@@ -81,6 +82,10 @@ def check_pages(output):
                 html = html.replace('<script type="module" src="./app.js"></script>', "")
                 html = html.replace('<script src="../common.js"></script>', "")
                 html = html.replace('<script src="../settings.js"></script>', "")
+                html = html.replace('<script src="../library.js"></script>', "")
+                html = html.replace(
+                    '<link rel="stylesheet" href="../library.css" />', ""
+                )
                 html = html.replace('<link rel="stylesheet" href="./style.css" />', "")
                 html = html.replace('<link rel="stylesheet" href="../settings.css" />', "")
                 page.set_content(html)
@@ -89,6 +94,14 @@ def check_pages(output):
                 page.evaluate(BRIDGE)
                 page.add_script_tag(content=(frontend.parent / "common.js").read_text(encoding="utf-8"))
                 page.add_script_tag(content=(frontend.parent / "settings.js").read_text(encoding="utf-8"))
+                page.add_style_tag(
+                    content=(frontend.parent / "library.css").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                page.add_script_tag(
+                    content=(frontend.parent / "library.js").read_text(encoding="utf-8")
+                )
                 page.add_script_tag(content=(frontend / "app.js").read_text(encoding="utf-8"))
                 page.wait_for_function("document.querySelectorAll('input[name=fetch-language]').length === 10")
                 page.wait_for_function("document.querySelector('[data-config-fields]').disabled === false")
@@ -139,12 +152,24 @@ def check_settings(page, style, width, output):
     assert priorities[5] == "\u6cd5\u8bed", priorities
     page.locator('[data-config-language="\u6cd5\u8bed"]').check()
     page.locator('[data-config-key="auto_download_skin"]').uncheck()
+    page.locator('[data-config-key="show_voice_text"]').check()
+    page.locator('[data-config-key="normalize_volume"]').check()
+    page.locator('[data-config-key="trigger_cooldown"]').fill("10")
+    page.locator('[data-config-key="disabled_trigger_sessions"]').fill(
+        "mock:GroupMessage:1\n mock:GroupMessage:2 "
+    )
     page.locator('[data-config-save]').click()
     page.wait_for_function("document.querySelector('[data-config-status]').textContent.includes('\u5df2\u4fdd\u5b58')")
     saved = page.evaluate("testSettings.config")
     assert saved["default_language_rank"][5] == "\u6cd5\u8bed"
     assert "\u6cd5\u8bed" in saved["auto_download_language"]
     assert not saved["auto_download_skin"]
+    assert saved["show_voice_text"] and saved["normalize_volume"]
+    assert saved["trigger_cooldown"] == 10
+    assert saved["disabled_trigger_sessions"] == [
+        "mock:GroupMessage:1",
+        "mock:GroupMessage:2",
+    ]
     assert page.locator('input[name="fetch-language"][value="fr"]').is_checked()
     assert not page.locator('#fetch-skin').is_checked()
     page.locator('[data-config-key="auto_download"]').uncheck()
@@ -159,7 +184,9 @@ def check_settings(page, style, width, output):
     assert page.locator('[data-config-key="auto_download"]').is_checked()
     assert page.locator('[data-config-save]').is_disabled()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    boxes = page.locator('.settings-form button, .settings-form select').evaluate_all("""nodes => nodes.map(n => {
+    boxes = page.locator(
+        ".settings-form button, .settings-form select, .settings-form textarea, .settings-form input"
+    ).evaluate_all("""nodes => nodes.map(n => {
       const r=n.getBoundingClientRect(); return {left:r.left,right:r.right};
     })""")
     assert all(0 <= b["left"] < b["right"] <= width for b in boxes), boxes

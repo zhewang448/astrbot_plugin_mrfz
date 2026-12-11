@@ -33,6 +33,14 @@ window.VoiceSettings = function createSettings({ bridge, root, onChange }) {
           <ol class="settings-priority" data-config-priority></ol>
           <label class="settings-add"><span>添加语言</span><select data-config-add aria-label="添加优先播放语言"></select></label>
         </section>
+        <section class="settings-section"><h3>聊天播放与快捷触发</h3>
+          <label class="settings-toggle"><span>播放时附带缓存台词</span><input type="checkbox" data-config-key="show_voice_text" /></label>
+          <label class="settings-toggle"><span>均衡音量（16 位 PCM WAV）</span><input type="checkbox" data-config-key="normalize_volume" /></label>
+          <label class="settings-style"><span>每人每会话冷却秒数（0 关闭）</span><input type="number" min="0" max="3600" step="1" required data-config-key="trigger_cooldown" /></label>
+          <label class="settings-sessions"><span>停用快捷触发的会话（每行一个完整 SID）</span>
+            <textarea rows="3" data-config-key="disabled_trigger_sessions" placeholder="bot:GroupMessage:12345" spellcheck="false"></textarea>
+          </label>
+        </section>
         <section class="settings-section"><h3>管理页面</h3>
           <label class="settings-style"><span>界面样式</span><select data-config-key="page_style"><option value="modern">新版</option><option value="classic">经典版</option></select></label>
           <a href="../index.html${escape(window.location.search)}">重新打开管理页面</a>
@@ -49,6 +57,10 @@ window.VoiceSettings = function createSettings({ bridge, root, onChange }) {
   };
   const render = () => {
     fields.forEach(([key]) => { $(`[data-config-key="${key}"]`).checked = draft[key]; });
+    $('[data-config-key="show_voice_text"]').checked = draft.show_voice_text ?? false;
+    $('[data-config-key="normalize_volume"]').checked = draft.normalize_volume ?? false;
+    $('[data-config-key="trigger_cooldown"]').value = draft.trigger_cooldown ?? 3;
+    $('[data-config-key="disabled_trigger_sessions"]').value = (draft.disabled_trigger_sessions || []).join("\n");
     $('[data-config-key="page_style"]').value = draft.page_style;
     $("[data-config-download]").innerHTML = snapshot.languages.map(({name}) => `
       <label><input type="checkbox" data-config-language="${escape(name)}" ${draft.auto_download_language.includes(name) ? "checked" : ""} /><span>${escape(name)}</span></label>`).join("");
@@ -87,9 +99,19 @@ window.VoiceSettings = function createSettings({ bridge, root, onChange }) {
       updateSave();
     }
   }
+  root.addEventListener("input", event => {
+    const input = event.target;
+    const key = input.dataset.configKey;
+    if (!draft || busy) return;
+    if (key === "trigger_cooldown") draft[key] = input.valueAsNumber;
+    else if (key === "disabled_trigger_sessions") draft[key] = input.value.split("\n").map(s => s.trim()).filter(Boolean);
+    else return;
+    updateSave();
+  });
   root.addEventListener("change", event => {
     const input = event.target;
     if (!draft || busy) return;
+    if (input.matches("textarea, input[type=number]")) return;
     if (input.dataset.configKey) draft[input.dataset.configKey] = input.type === "checkbox" ? input.checked : input.value;
     if (input.dataset.configLanguage) {
       const names = draft.auto_download_language;

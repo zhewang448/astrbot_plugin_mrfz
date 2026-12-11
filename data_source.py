@@ -3,7 +3,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import tempfile
 import threading
 import time
@@ -20,6 +19,7 @@ from astrbot.api import logger
 from PIL import Image as PILImage
 
 from . import constants, prts
+from .library import VoiceLibrary
 from .prts import PRTSLookupError, PRTSNotFoundError
 
 __all__ = ["PRTSLookupError", "PRTSNotFoundError", "VoiceManager"]
@@ -102,6 +102,7 @@ class VoiceManager:
         ] = {}
 
         # 持有者和等待者保留强引用；空闲锁自动回收，不淘汰正在使用的锁。
+        self._download_slots = asyncio.Semaphore(self.DOWNLOAD_CONCURRENCY)
         self._download_locks = weakref.WeakValueDictionary()
 
         # v3 及更早版本按连续编号下载过语音，已有 WAV 可能内容与名称错位。
@@ -135,54 +136,67 @@ class VoiceManager:
 
         self._load_skin_metadata()
         self._load_operator_aliases()
+        self.library = VoiceLibrary(self)
         # 首次扫描要读每个 WAV 的文件头，由调用方放到线程里执行（见 main._initialize_resources）。
 
     def _load_operator_aliases(self) -> None:
         """加载用户自定义别称，并保留内置别称作为默认值。"""
-        if not self.operator_alias_file.is_file():
-            return
+        self._aliases_readable = True
         try:
-            with self.operator_alias_file.open("r", encoding="utf-8") as handle:
-                payload = json.load(handle)
+            payload = json.loads(self.operator_alias_file.read_text("utf-8"))
             if not isinstance(payload, dict):
-                return
+                raise ValueError("Expected a mapping")
             for alias, character in payload.items():
                 if (
-                    isinstance(alias, str)
-                    and isinstance(character, str)
-                    and self._is_safe_component(alias, self.MAX_CHARACTER_LENGTH)
-                    and self._is_safe_component(character, self.MAX_CHARACTER_LENGTH)
+                    not isinstance(alias, str)
+                    or not isinstance(character, str)
+                    or not self._is_safe_component(alias, self.MAX_CHARACTER_LENGTH)
+                    or not self._is_safe_component(character, self.MAX_CHARACTER_LENGTH)
                 ):
-                    alias = alias.strip()
-                    character = character.strip()
-                    self._custom_operator_aliases[alias] = character
-                    self.operator_aliases[alias] = character
-        except (OSError, json.JSONDecodeError):
-            logger.warning(f"读取干员别称文件失败: {self.operator_alias_file}")
+                    raise ValueError("Invalid alias record")
+                self._custom_operator_aliases[alias.strip()] = character.strip()
+                self.operator_aliases[alias.strip()] = character.strip()
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as exc:
+            self._aliases_readable = False
+            logger.warning(f"Alias storage is read-only until the next reload: {exc}")
 
     def _save_operator_aliases(self) -> bool:
-        """原子保存用户自定义别称。"""
-        temp_path = self.operator_alias_file.with_name(
-            f".{self.operator_alias_file.name}.tmp"
-        )
-        try:
-            with temp_path.open("w", encoding="utf-8") as handle:
-                json.dump(
-                    self._custom_operator_aliases,
-                    handle,
-                    ensure_ascii=False,
-                    indent=2,
-                )
-                handle.flush()
-            temp_path.replace(self.operator_alias_file)
-            return True
-        except OSError as exc:
-            logger.error(f"保存干员别称失败: {exc}")
-            try:
-                temp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        """Save aliases atomically, preserving the last readable copy.
+
+        Returns:
+            Whether the new mapping was persisted.
+        """
+        if not self._aliases_readable:
             return False
+        try:
+            self.save_user_json(self.operator_alias_file, self._custom_operator_aliases)
+            return True
+        except (OSError, ValueError) as exc:
+            logger.error(f"Cannot persist aliases: {exc}")
+            return False
+
+    def save_user_json(self, path: Path, payload: dict) -> None:
+        """Keep user-managed data separate from disposable caches.
+
+        Args:
+            path: JSON storage file in the plugin data directory.
+            payload: Validated replacement mapping.
+
+        Raises:
+            OSError: Original file was unreadable or a write failed.
+            ValueError: Existing JSON was malformed.
+        """
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            current = None
+        if current is not None:
+            if not isinstance(json.loads(current), dict):
+                raise ValueError("Expected a JSON object")
+            self._atomic_write_bytes(path.with_suffix(".json.bak"), current)
+        self._atomic_write_json(path, payload)
 
     def resolve_operator_alias(self, character: str) -> str:
         """按原样或忽略大小写解析干员别称，最多展开一层。"""
@@ -805,11 +819,16 @@ class VoiceManager:
 
         return None, matches or options
 
-    def scan_voice_files(self) -> None:
-        with self.file_lock:
-            self._scan_voice_files()
+    def scan_voice_files(self, character: Optional[str] = None) -> None:
+        """Refresh the full index or only the affected operator.
 
-    def _scan_voice_files(self) -> None:
+        Args:
+            character: Canonical operator name, or None for a full rescan.
+        """
+        with self.file_lock:
+            self._scan_voice_files(character)
+
+    def _scan_voice_files(self, only: Optional[str] = None) -> None:
         """扫描真实、非空且名称合法的 WAV。
 
         新索引先在局部变量里建好再整体替换：扫描可能在线程里执行，
@@ -827,10 +846,24 @@ class VoiceManager:
             return
 
         try:
-            character_dirs = sorted(
-                self.voices_dir.iterdir(),
-                key=lambda path: path.name,
-            )
+            if only is not None:
+                if not self._is_safe_component(only, self.MAX_CHARACTER_LENGTH):
+                    return
+                character_dirs = [self.voices_dir / only]
+                voice_files = {
+                    k: v
+                    for k, v in self.voice_files.items()
+                    if self._base_character(k) != only
+                }
+                voice_index = {
+                    k: v for k, v in self.voice_index.items() if k in voice_files
+                }
+                skin_voice_index = self.skin_voice_index.copy()
+                skin_voice_index.pop(only, None)
+            else:
+                character_dirs = sorted(
+                    self.voices_dir.iterdir(), key=lambda path: path.name
+                )
         except OSError as exc:
             logger.warning(f"扫描语音目录失败: {exc}")
             return
@@ -953,7 +986,8 @@ class VoiceManager:
         self.voice_files = voice_files
         self.skin_voice_index = skin_voice_index
         self.scan_generation += 1
-        self.last_scan_time = time.monotonic()
+        if only is None:
+            self.last_scan_time = time.monotonic()
 
         if self._voice_resource_map_version < self.VOICE_RESOURCE_MAP_VERSION:
             if not self._voice_remap_pending:
@@ -1224,20 +1258,27 @@ class VoiceManager:
         self,
         character: str,
         rank_config: str | List[str],
+        voice: Optional[str] = None,
     ) -> str:
-        available = self.voice_index.get(
-            character,
-            [],
-        )
+        """Resolve automatic playback by language priority and actual available audio.
 
-        if not available:
-            return "nodownload"
+        Args:
+            character: Canonical archive reference.
+            rank_config: Preferred languages, highest priority first.
+            voice: Required line title, or None for random playback.
 
-        for language in constants.normalize_languages(rank_config):
-            if language in available:
+        Returns:
+            Language code or the existing nodownload sentinel.
+        """
+        available = self.voice_index.get(character, [])
+        for language in dict.fromkeys(
+            [*constants.normalize_languages(rank_config), *available]
+        ):
+            if language in available and (
+                not voice or self.get_voice_path(character, voice, language)
+            ):
                 return language
-
-        return available[0]
+        return "nodownload"
 
     @staticmethod
     def _legacy_language_from_label(label: str) -> str:
@@ -1509,7 +1550,13 @@ class VoiceManager:
         )
 
     def build_download_plan(
-        self, character: str, record: Dict[str, Any], include_skin: bool, ranks: str | List[str],
+        self,
+        character: str,
+        record: Dict[str, Any],
+        include_skin: bool,
+        ranks: str | List[str],
+        *,
+        allow_remap: bool = True,
     ) -> List[Dict[str, Any]]:
         """预览和下载共用计划；本地编号表仅用于完整的旧缓存修复。"""
         base = self.resolve_operator_alias(self._base_character(character))
@@ -1530,7 +1577,7 @@ class VoiceManager:
                 packages[source["resource_id"]] = {"directory": directory}
             if language not in selected_languages or (source["is_skin"] and not include_skin):
                 continue
-            repairing = (base, language) in self._voice_remap_pending
+            repairing = allow_remap and (base, language) in self._voice_remap_pending
             files = ({title: f"cn_{number:03d}.wav" for title, number in self.VOICE_RESOURCE_IDS.items()}
                      if repairing else record["files"])
             for title in self.VOICE_DESCRIPTIONS:
@@ -1571,6 +1618,8 @@ class VoiceManager:
         require_no_failures: bool = False,
         progress: Optional[Callable[[int, int, str], None]] = None,
         follow_redirect: bool = True,
+        stats: Optional[dict] = None,
+        missing_only: bool = False,
     ) -> Tuple[bool, str]:
         """下载角色语音。
 
@@ -1601,6 +1650,10 @@ class VoiceManager:
                 "not_found": 0,
                 "failed": 0,
             }
+            if stats is not None:
+                stats.clear()
+                stats.update(counts)
+                counts = stats
             remap_failed_languages = set()
             remap_skipped_languages = set()
             remap_seen_languages = set()
@@ -1654,7 +1707,11 @@ class VoiceManager:
                             if source["is_skin"] and not auto_download_skin
                         }
                         plan = self.build_download_plan(
-                            base_character, record, auto_download_skin, selected_languages,
+                            base_character,
+                            record,
+                            auto_download_skin,
+                            selected_languages,
+                            allow_remap=not missing_only,
                         )
                         for source in sources:
                             if source["is_skin"] and source["language"] and auto_download_skin:
@@ -1663,18 +1720,25 @@ class VoiceManager:
                                 )
 
                     # 各条目标文件互不相同，有限并发下载；进度按完成顺序上报。
-                    semaphore = asyncio.Semaphore(self.DOWNLOAD_CONCURRENCY)
+                    semaphore = self._download_slots
                     done = 0
 
                     async def download(item: Dict[str, Any]) -> None:
                         nonlocal done
                         language = item["language"]
-                        remap_seen_languages.add(language)
+                        if not missing_only:
+                            remap_seen_languages.add(language)
                         async with semaphore:
                             status, message = await self._download_with_retries(
-                                session, base_character, item["url"], language, item["voice"],
+                                session,
+                                base_character,
+                                item["url"],
+                                language,
+                                item["voice"],
                                 skin_directory=item["skin_directory"],
-                                force_redownload=item["force_redownload"],
+                                force_redownload=item["force_redownload"]
+                                and not missing_only,
+                                missing_only=missing_only,
                             )
                         done += 1
                         counts[status] += 1
@@ -1696,7 +1760,7 @@ class VoiceManager:
                                 (base_character, language)
                             )
 
-                    if not self._voice_remap_pending:
+                    if not missing_only and not self._voice_remap_pending:
                         self._voice_resource_map_version = (
                             self.VOICE_RESOURCE_MAP_VERSION
                         )
@@ -1730,8 +1794,9 @@ class VoiceManager:
                 logger.exception(f"下载语音或头像异常: {exc}")
                 return False, str(exc)
 
-            if redirect_target is None:
-                await asyncio.to_thread(self.scan_voice_files)
+            finally:
+                if redirect_target is None:
+                    await asyncio.to_thread(self.scan_voice_files, base_character)
 
         if redirect_target is not None:
             original = parsed[0].strip()
@@ -1745,6 +1810,8 @@ class VoiceManager:
                 require_no_failures=require_no_failures,
                 progress=progress,
                 follow_redirect=False,
+                stats=stats,
+                missing_only=missing_only,
             )
             return success, f"{original} 即 {redirect_target}。{summary}"
 
@@ -1762,15 +1829,114 @@ class VoiceManager:
 
         return success, summary
 
+    async def incremental_update(
+        self, character: str, apply: bool, progress=None
+    ) -> dict:
+        """Refresh upstream manifests and optionally download only absent WAVs.
+
+        Args:
+            character: Operator or skin, empty for all installed operators.
+            apply: Whether to fill missing slots.
+            progress: Optional callback for each completed operator.
+
+        Returns:
+            Counts per operator. Missing slots may include unavailable CDN recordings.
+
+        Raises:
+            ValueError: The requested archive name is invalid.
+        """
+        if character:
+            if not self.validate_character(character):
+                raise ValueError("角色名称不合法")
+            targets = [self.resolve_operator_alias(self._base_character(character))]
+        else:
+            targets = sorted({self._base_character(name) for name in self.voice_files})
+        results = []
+        langs = list(self.LANGUAGE_MAP)
+        async with aiohttp.ClientSession(
+            headers=self.DEFAULT_HEADERS,
+            timeout=aiohttp.ClientTimeout(total=30, connect=10),
+        ) as session:
+            for name in targets:
+                row = {
+                    "character": name,
+                    "missing": 0,
+                    "downloaded": 0,
+                    "failed": 0,
+                    "notFound": 0,
+                }
+                try:
+                    record = await self._get_voice_record(
+                        name, session=session, refresh=True
+                    )
+                    canonical = record.get("character", name)
+                    if (
+                        not self._is_safe_component(
+                            canonical, self.MAX_CHARACTER_LENGTH
+                        )
+                        or canonical != name
+                    ):
+                        raise ValueError("PRTS 标准名已变化，请按新名称下载")
+                    plan = self.build_download_plan(
+                        name, record, True, langs, allow_remap=False
+                    )
+                    directories = {}
+                    for item in plan:
+                        parts = [name]
+                        if item["skin_directory"]:
+                            parts.extend(["skin", item["skin_directory"]])
+                        parts.append(item["language"])
+                        key = tuple(parts)
+                        if key not in directories:
+                            folder = self._safe_path(self.voices_dir, *parts)
+                            if not folder:
+                                raise ValueError("语音目录无效")
+                            directories[key] = self._local_voice_files(folder)
+                        if item["voice"] not in directories[key]:
+                            row["missing"] += 1
+                    if apply and row["missing"]:
+                        stats = {}
+                        ok, detail = await self.fetch_character_voices(
+                            name,
+                            True,
+                            langs,
+                            stats=stats,
+                            missing_only=True,
+                        )
+                        row.update(
+                            downloaded=stats.get("downloaded", 0),
+                            failed=stats.get("failed", 0),
+                            notFound=stats.get("not_found", 0),
+                        )
+                        if not ok and not row["notFound"] and not row["failed"]:
+                            row.update(failed=1, error=detail)
+                except (
+                    PRTSLookupError,
+                    ValueError,
+                    OSError,
+                    aiohttp.ClientError,
+                    asyncio.TimeoutError,
+                ) as exc:
+                    row.update(failed=1, error=str(exc))
+                results.append(row)
+                if progress:
+                    progress(len(results), len(targets), name)
+        missing = sum(r["missing"] for r in results)
+        downloaded = sum(r["downloaded"] for r in results)
+        failed = sum(r["failed"] for r in results)
+        unavailable = sum(r["notFound"] for r in results)
+        summary = f"检查 {len(results)} 名干员，缺少 {missing} 个资源位，新增 {downloaded}，源站无文件 {unavailable}，失败 {failed}"
+        return {"message": summary, "items": results, "failed": failed}
+
     async def migrate_legacy_skin_directories(
         self,
         download_langs: str | List[str],
     ) -> None:
         """
-        把 角色/skin/语言/*.wav 旧结构迁移到具名皮肤目录。
+        Preserve legacy skin data and only deduplicate verified WAVs.
 
-        旧文件只用于确认需要迁移的语言。只有 PRTS 下载成功且新结构中
-        已有对应语音后，才删除该语言的旧目录；失败时保留供下次启动重试。
+        Args:
+            download_langs: Configured languages to include alongside legacy audio.
         """
         migrations: Dict[str, Dict[str, List[str]]] = {}
 
@@ -1807,81 +1973,115 @@ class VoiceManager:
         for character, legacy_languages in migrations.items():
             selected_languages = list(dict.fromkeys([*configured_languages, *legacy_languages]))
 
-            logger.info(f"检测到 {character} 的旧版皮肤目录，正在从 PRTS 迁移具名皮肤")
+            # Archive all recognized originals before any network or filesystem changes.
+            root = self.voices_dir / character / "skin"
+            snapshots = {}
+            try:
+                for language, titles in legacy_languages.items():
+                    folder = root / language
+                    if (
+                        not self._path_is_within(folder, self.voices_dir)
+                        or folder.resolve() != folder.absolute()
+                    ):
+                        continue
+                    for title in titles:
+                        source = folder / f"{title}.wav"
+                        if (
+                            source.is_symlink()
+                            or not source.is_file()
+                            or source.stat().st_size > self.MAX_VOICE_BYTES
+                        ):
+                            continue
+                        payload = await asyncio.to_thread(source.read_bytes)
+                        digest = hashlib.sha256(payload).digest()
+                        backup = self._safe_path(
+                            self.data_dir,
+                            "migration_backups",
+                            character,
+                            language,
+                            digest.hex(),
+                            source.name,
+                        )
+                        if not backup:
+                            raise ValueError("Unsafe backup path")
+                        if not backup.exists():
+                            await asyncio.to_thread(
+                                self._atomic_write_bytes, backup, payload
+                            )
+                        if (
+                            await asyncio.to_thread(self._local_digest, backup)
+                            != digest
+                        ):
+                            raise ValueError("Legacy backup verification failed")
+                        snapshots[(language, title)] = (source, digest, backup)
+            except (OSError, ValueError) as exc:
+                logger.warning(f"Skipping legacy migration for {character}: {exc}")
+                continue
+            if not snapshots:
+                continue
             success, message = await self.fetch_character_voices(
                 character,
                 True,
                 selected_languages,
                 require_no_failures=True,
             )
-
             if not success:
-                logger.warning(f"{character} 旧版皮肤迁移暂缓，已保留原文件: {message}")
+                logger.warning(f"Legacy migration deferred for {character}: {message}")
                 continue
-
-            await asyncio.to_thread(self.scan_voice_files)
-            packages = self.skin_voice_index.get(character, {})
-            skin_root = self.voices_dir / character / "skin"
-
-            for language, old_voices in legacy_languages.items():
-                new_voice_sets = [
-                    set(languages.get(language, []))
-                    for languages in packages.values()
-                    if languages.get(language)
-                ]
-                skin_voices = set().union(*new_voice_sets) if new_voice_sets else set()
-                missing_voices = [
-                    voice for voice in old_voices if voice not in skin_voices
-                ]
-                verified = bool(new_voice_sets) and not missing_voices
-
-                if not verified:
-                    package_names = [
-                        str(
-                            self.skin_metadata.get(character, {})
-                            .get(resource_id, {})
-                            .get("name", resource_id)
-                        )
-                        for resource_id in packages
-                        if packages[resource_id].get(language)
-                    ]
-                    logger.warning(
-                        f"{character}/{language} 的新皮肤资源未完整确认，"
-                        f"旧文件 {len(old_voices)} 个，"
-                        f"皮肤文件 {len(skin_voices)} 个，"
-                        f"缺失 {len(missing_voices)} 个，保留旧目录；"
-                        f"新皮肤: {', '.join(package_names) or '无'}；"
-                        f"缺失项: {', '.join(missing_voices[:8])}"
-                        f"{' ...' if len(missing_voices) > 8 else ''}"
-                    )
-                    continue
-
-                legacy_dir = skin_root / language
-
-                logger.info(
-                    f"{character}/{language} 的新皮肤资源已完整确认："
-                    f"旧文件 {len(old_voices)} 个，"
-                    f"皮肤文件 {len(skin_voices)} 个"
-                )
-
+            await asyncio.to_thread(self.scan_voice_files, character)
+            for (language, title), (source, digest, backup) in snapshots.items():
                 try:
-                    resolved_legacy = legacy_dir.resolve()
-                    resolved_skin_root = skin_root.resolve()
-                    resolved_legacy.relative_to(resolved_skin_root)
-
-                    if (
-                        resolved_legacy.parent != resolved_skin_root
-                        or resolved_legacy.name != language
-                        or language not in self.LANGUAGE_MAP
-                    ):
-                        raise ValueError("旧目录路径校验失败")
-
-                    shutil.rmtree(resolved_legacy)
-                    logger.info(f"已迁移并移除旧版皮肤目录: {legacy_dir}")
-                except (OSError, RuntimeError, ValueError) as exc:
-                    logger.warning(f"移除旧版皮肤目录失败 {legacy_dir}: {exc}")
-
-        await asyncio.to_thread(self.scan_voice_files)
+                    matches = []
+                    for resource_id, langs in self.skin_voice_index.get(
+                        character, {}
+                    ).items():
+                        if title not in langs.get(language, ()):
+                            continue
+                        directory = self.skin_metadata[character][resource_id][
+                            "directory"
+                        ]
+                        path = self._safe_path(root, directory, language, source.name)
+                        if (
+                            path
+                            and path.is_file()
+                            and not path.is_symlink()
+                            and path.resolve() != source.resolve()
+                        ):
+                            matches.append(
+                                await asyncio.to_thread(self._local_digest, path)
+                            )
+                    if not matches:
+                        continue
+                    with self.file_lock:
+                        if (
+                            source.resolve() != source.absolute()
+                            or self._local_digest(source) != digest
+                            or self._local_digest(backup) != digest
+                        ):
+                            continue
+                        if digest in matches:
+                            source.unlink()
+                        else:
+                            # Never infer audio equivalence from a shared title.
+                            conflict = self._safe_path(
+                                self.data_dir,
+                                "migration_conflicts",
+                                character,
+                                language,
+                                digest.hex(),
+                                source.name,
+                            )
+                            if conflict and not conflict.exists():
+                                conflict.parent.mkdir(parents=True, exist_ok=True)
+                                source.rename(conflict)
+                                logger.warning(
+                                    f"Preserved unmatched legacy recording: {conflict}"
+                                )
+                    # Unknown files and subdirectories must remain in place.
+                    if not any(source.parent.iterdir()):
+                        source.parent.rmdir()
+                except (OSError, ValueError, KeyError) as exc:
+                    logger.warning(f"Cannot finish migration of {source}: {exc}")
 
     async def refresh_local_skin_metadata(self) -> None:
         """
@@ -1990,7 +2190,7 @@ class VoiceManager:
                     ) and complete
 
             for key, job in list(self._routing_refills.items()):
-                async with self._lock_for(job["character"]):
+                async with self._lock_for(job["character"]), self._download_slots:
                     status, message = await self._download_with_retries(
                         session, job["character"], job["url"], job["language"], job["voice"],
                         skin_directory=job.get("skin_directory"),
@@ -2125,7 +2325,7 @@ class VoiceManager:
             nonlocal failed
             url = f"{constants.PRTS_AUDIO_BASE_URL}/{encoded_key}/cn_{number:03d}.wav"
 
-            async with semaphore:
+            async with semaphore, self._download_slots:
                 for attempt in range(self.DOWNLOAD_RETRIES):
                     try:
                         # 必须声明不压缩，否则 CDN 返回的 Content-Length 不是原始文件大小。
@@ -2163,7 +2363,12 @@ class VoiceManager:
         url = self._voice_url(voice_key, f"cn_{number:03d}.wav")
         for attempt in range(self.DOWNLOAD_RETRIES):
             try:
-                async with session.get(url, headers={"Accept-Encoding": "identity"}) as response:
+                async with (
+                    self._download_slots,
+                    session.get(
+                        url, headers={"Accept-Encoding": "identity"}
+                    ) as response,
+                ):
                     if response.status != 200:
                         raise PRTSLookupError(f"内容核对 HTTP {response.status}")
                     data = bytearray()
@@ -2367,6 +2572,7 @@ class VoiceManager:
         *,
         skin_directory: Optional[str] = None,
         force_redownload: bool = False,
+        missing_only: bool = False,
     ) -> Tuple[str, str]:
         """
         返回 downloaded/existed/not_found/failed。
@@ -2440,6 +2646,8 @@ class VoiceManager:
         try:
             with self.file_lock:
                 save_dir.mkdir(parents=True, exist_ok=True)
+                if path.is_file() and missing_only:
+                    return "existed", "已保留本地文件"
                 if path.is_file() and not force_redownload:
                     if self._is_valid_wav_file(path):
                         return "existed", "文件已存在"
@@ -2620,6 +2828,7 @@ class VoiceManager:
         character: str,
         *,
         session: Optional[aiohttp.ClientSession] = None,
+        refresh: bool = False,
     ) -> Dict[str, Any]:
         """通过 PRTS API 读取语音记录页，见 prts.parse_voice_record。"""
         parsed = self._parse_character_reference(character)
@@ -2630,7 +2839,7 @@ class VoiceManager:
         base_character = self.resolve_operator_alias(parsed[0])
         lock = self._record_lock_for(base_character)
         async with lock:
-            cached = self._cached_voice_record(base_character)
+            cached = None if refresh else self._cached_voice_record(base_character)
             if cached is not None:
                 return cached
             if session is None:

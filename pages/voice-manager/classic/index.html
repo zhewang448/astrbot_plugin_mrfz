@@ -10,6 +10,7 @@
     <title>语音档案控制台</title>
     <link rel="stylesheet" href="./style.css" />
     <link rel="stylesheet" href="../settings.css" />
+    <link rel="stylesheet" href="../library.css" />
   </head>
   <body>
     <div class="noise" aria-hidden="true"></div>
@@ -69,7 +70,8 @@
             <span class="nav-code">07</span>
             <span><b>恢复与审计</b><small>Recovery & Audit</small></span>
           </button>
-          <button class="nav-item" data-view="settings"><span class="nav-code">08</span><span><b>插件设置</b><small>Settings</small></span></button>
+          <button class="nav-item" data-view="library"><span class="nav-code">08</span><span><b>语音库</b><small>Library</small></span></button>
+          <button class="nav-item" data-view="settings"><span class="nav-code">09</span><span><b>插件设置</b><small>Settings</small></span></button>
         </nav>
         <div class="sidebar-status">
           <span>INDEX STATUS</span>
@@ -80,6 +82,7 @@
       </aside>
 
       <main class="workspace">
+        <section class="view" id="view-library" data-view-panel="library"></section>
         <section class="view" id="view-settings" data-view-panel="settings"></section>
         <section class="view is-active" id="view-overview" data-view-panel="overview">
           <div class="page-heading">
@@ -404,6 +407,7 @@
     <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
     <script src="../common.js"></script>
     <script src="../settings.js"></script>
+    <script src="../library.js"></script>
     <script type="module" src="./app.js"></script>
   </body>
 </html>
