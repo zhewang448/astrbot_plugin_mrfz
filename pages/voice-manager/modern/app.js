@@ -23,6 +23,7 @@ const {
   archiveOptions,
 } = window.VoiceCommon;
 let settings;
+let library;
 
 // 语音按游戏内的使用场景分组，详情页按组排列；后端返回了不在表里的语音会归入“其他”。
 const VOICE_GROUPS = [
@@ -80,6 +81,7 @@ const STATUS_LABELS = {
 };
 
 const TASK_STATUS = {
+  partial: "部分完成",
   queued: "排队中",
   running: "进行中",
   completed: "已完成",
@@ -212,16 +214,19 @@ const VIEW_LOADERS = {
   bindings: (options) => loadBindings(options),
   aliases: (options) => loadAliases(options),
   recovery: (options) => loadRecovery(options),
+  library: () => library.load(),
   settings: () => settings.load(),
 };
 
 function switchView(view, { focus = false } = {}) {
+  if (view !== "library") library?.stop();
   state.view = view;
   $$(".tab").forEach((tab) => {
     const active = tab.dataset.view === view;
     tab.setAttribute("aria-selected", String(active));
     tab.tabIndex = active ? 0 : -1;
     if (active && focus) tab.focus();
+    if (active) tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
   $$(".view").forEach((panel) => {
     panel.hidden = panel.id !== `view-${view}`;
@@ -967,6 +972,7 @@ function renderTasks(items) {
             </p>
             <p class="row-sub">${escapeHtml(item.message || "等待执行")}</p>
             ${taskProgress(item)}
+            ${window.VoiceLibrary.taskDetails(item)}
           </div>
           <div class="row-side">
             <span class="pill" data-status="${escapeHtml(item.status)}">${escapeHtml(TASK_STATUS[item.status] || item.status)}</span>
@@ -1737,6 +1743,7 @@ async function initialize() {
   document.title = bridge.t?.("pages.voice-manager.title", "语音档案控制台") || "语音档案控制台";
   renderLanguageFilter();
   renderFetchLanguages();
+  library = window.VoiceLibrary({ bridge, root: $("#view-library"), stopAudio, toast, switchView, loadTasks });
   settings = window.VoiceSettings({ bridge, root: $("#view-settings"), onChange: applyFetchDefaults });
   bindEvents();
   // 配置和档案互不依赖，一起加载，首屏不必多等一次往返。

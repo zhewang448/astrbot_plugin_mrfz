@@ -1,11 +1,11 @@
 import asyncio
+import copy
 import difflib
 import json
 import random
 import time
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
-from uuid import uuid4
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
@@ -54,6 +54,8 @@ class MyPlugin(Star):
         # 5. 文件扫描缓存
         self._last_scan_time = 0
         self._scan_lock = asyncio.Lock()
+        self._last_search = {}
+        self._quizzes = {}
         self._cooldowns: Dict[Tuple[str, str], float] = {}
 
         # 6. 启动后台迁移与资源检查
@@ -89,96 +91,50 @@ class MyPlugin(Star):
 
     def _load_custom_commands(self) -> Dict[str, dict]:
         """从 JSON 加载自定义指令。"""
-        if not self.custom_cmd_file.exists():
-            return {}
-
+        self._commands_readable = True
         try:
-            with open(
-                self.custom_cmd_file,
-                "r",
-                encoding="utf-8",
-            ) as file:
-                data = json.load(file)
-
+            data = json.loads(self.custom_cmd_file.read_text("utf-8"))
             if not isinstance(data, dict):
-                logger.warning("自定义指令文件格式错误，应为字典类型")
-                return {}
-
+                raise ValueError("Expected an object")
             result = {}
-
             for trigger, info in data.items():
-                if not self._valid_trigger(trigger) or not isinstance(info, dict):
-                    logger.warning(f"忽略格式错误的自定义指令: {trigger!r}")
+                if not (
+                    self._valid_trigger(trigger)
+                    and isinstance(info, dict)
+                    and self._valid_binding(info)
+                ):
+                    self._commands_readable = False
+                    logger.warning(
+                        f"Cannot overwrite invalid custom command: {trigger!r}"
+                    )
                     continue
-
-                if not self._valid_binding(info):
-                    logger.warning(f"忽略字段无效的自定义指令: {trigger!r}")
-                    continue
-
                 result[trigger.strip()] = {
                     "character": info["character"].strip(),
                     "voice": info["voice"],
                     "lang": info.get("lang"),
                 }
-
             return result
-
-        except json.JSONDecodeError as exc:
-            logger.error(f"自定义指令 JSON 解析失败: {exc}，文件可能已损坏")
+        except FileNotFoundError:
             return {}
-        except PermissionError:
-            logger.error(f"无权限读取自定义指令文件: {self.custom_cmd_file}")
-            return {}
-        except Exception as exc:
-            logger.error(
-                f"加载自定义指令时发生未知错误: {exc}",
-                exc_info=True,
-            )
+        except (OSError, ValueError, TypeError) as exc:
+            self._commands_readable = False
+            logger.error(f"Custom commands are read-only until next reload: {exc}")
             return {}
 
     def _save_custom_commands(self) -> bool:
-        """原子保存自定义指令。"""
-        temp_path = None
+        """Save only if all previous bindings were readable.
 
-        try:
-            self.custom_cmd_file.parent.mkdir(
-                parents=True,
-                exist_ok=True,
-            )
-
-            temp_path = self.custom_cmd_file.with_name(
-                f".{self.custom_cmd_file.name}.{uuid4().hex}.tmp"
-            )
-
-            with open(
-                temp_path,
-                "w",
-                encoding="utf-8",
-            ) as file:
-                json.dump(
-                    self.custom_mappings,
-                    file,
-                    ensure_ascii=False,
-                    indent=2,
-                )
-                file.flush()
-
-            temp_path.replace(self.custom_cmd_file)
-            return True
-
-        except Exception as exc:
-            logger.error(
-                f"保存自定义指令时发生未知错误: {exc}",
-                exc_info=True,
-            )
+        Returns:
+            Whether storage was successfully updated.
+        """
+        if not self._commands_readable:
             return False
-
-        finally:
-            if temp_path is not None:
-                try:
-                    temp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        try:
+            self.voice_mgr.save_user_json(self.custom_cmd_file, self.custom_mappings)
+            return True
+        except (OSError, ValueError) as exc:
+            logger.error(f"Cannot save custom commands: {exc}")
+            return False
 
     async def _initialize_resources(self) -> None:
         try:
@@ -447,6 +403,7 @@ class MyPlugin(Star):
         self,
         display_character: str,
         lang_code: Optional[str],
+        voice: str,
     ) -> str:
         """生成自定义绑定卡片上的语言文案。"""
         if lang_code:
@@ -456,6 +413,7 @@ class MyPlugin(Star):
         auto_code = self.voice_mgr.choose_language(
             display_character,
             self.plugin_config.language_priority,
+            voice,
         )
 
         if auto_code == "nodownload":
@@ -493,6 +451,7 @@ class MyPlugin(Star):
                     "lang_display": self._binding_language_display(
                         display_character,
                         info.get("lang"),
+                        info["voice"],
                     ),
                     "avatar_path": self._avatar_path(base),
                 }
@@ -548,86 +507,441 @@ class MyPlugin(Star):
 
     # ================== 事件监听 ==================
 
+    async def _playback(self, item: dict, *, reveal: bool = True):
+        """Prepare dialogue and a local recording for all chat entry points.
+
+        Args:
+            item: Library entry with character, voice and language.
+            reveal: Include optional subtitles except during a quiz.
+
+        Returns:
+            Pair containing the recording and optional subtitle.
+        """
+        mgr = self.voice_mgr
+        character = mgr.resolve_character_reference(item["character"])[0]
+        voice = item["voice"]
+        lang = item["language"]
+        if not character:
+            return None, ""
+        if lang == "auto":
+            lang = mgr.choose_language(
+                character, self.plugin_config.language_priority, voice
+            )
+        if lang not in mgr.LANGUAGE_MAP:
+            return None, ""
+        repaired, _ = await self._repair_voice_mapping_if_needed(character, lang)
+        if not repaired:
+            return None, ""
+        path = mgr.get_voice_path(character, voice, lang)
+        if not path:
+            return None, ""
+        subtitle = ""
+        if reveal and self.plugin_config.show_voice_text:
+            hits = await asyncio.to_thread(
+                mgr.library.search, "", character, lang, voice, 0, 1
+            )
+            if hits["items"]:
+                subtitle = str(hits["items"][0]["text"])
+        if self.plugin_config.normalize_volume:
+            path = await asyncio.to_thread(mgr.library.normalize, path)
+        return Record.fromFileSystem(str(path)), subtitle
+
     @filter.event_message_type(filter.EventMessageType.ALL)
-    async def on_message(
+    async def on_message(self, event: AstrMessageEvent) -> None:
+        """Play a matching scoped pool, global pool or legacy binding.
+
+        Args:
+            event: Incoming message with its full session ID.
+        """
+        msg = event.message_str.strip()
+        sid = event.unified_msg_origin
+        if sid in self.plugin_config.disabled_trigger_sessions:
+            return
+        library = self.voice_mgr.library
+        pool = library.pools.get((sid, msg)) or library.pools.get(("", msg))
+        cfg = self.custom_mappings.get(msg)
+        if not pool and not cfg:
+            return
+        if self.plugin_config.trigger_cooldown and self._cooldown_remaining(
+            event,
+            f"trigger:{sid}",
+            self.plugin_config.trigger_cooldown,
+        ):
+            return
+        await self._scan_if_needed()
+        if pool:
+            item = library.select(pool, sid, self.plugin_config.language_priority)
+        elif isinstance(cfg, dict) and self._valid_binding(cfg):
+            item = {**cfg, "language": cfg.get("lang") or "auto"}
+        else:
+            return
+        if item:
+            record, text = await self._playback(item)
+            if record:
+                if text:
+                    await event.send(MessageChain([Plain(text)]))
+                await event.send(MessageChain([record]))
+
+    @filter.command("方舟台词搜索", alias={"mrfz_search"})
+    async def search_lines(
+        self, event: AstrMessageEvent, first: str = "", second: str = ""
+    ):
+        await self._scan_if_needed()
+        args = event.message_str.strip().split(maxsplit=1)
+        query = args[1].strip() if len(args) > 1 else " ".join((first, second)).strip()
+        if not query:
+            yield event.plain_result("用法：/方舟台词搜索 [干员] 关键词")
+            return
+        key = (event.unified_msg_origin, str(event.get_sender_id()))
+        self._last_search.pop(key, None)
+        character = ""
+        parts = query.split(maxsplit=1)
+        if len(parts) == 2:
+            character = self.voice_mgr.resolve_character_reference(parts[0])[0] or ""
+            if character:
+                query = parts[1]
+                await self.voice_mgr.get_voice_texts(
+                    self.voice_mgr._base_character(character)
+                )
+        result = await asyncio.to_thread(
+            self.voice_mgr.library.search, query, character, "", "", 0, 12
+        )
+        if not result["items"]:
+            yield event.plain_result(
+                "本地台词中没有匹配项。可指定已下载的干员补充台词缓存。"
+            )
+            return
+        if len(self._last_search) >= 256:
+            self._last_search.pop(next(iter(self._last_search)))
+        self._last_search[key] = (time.monotonic(), result["items"])
+        lines = [f"匹配 {result['total']} 条，本次显示 {len(result['items'])} 条"]
+        for i, item in enumerate(result["items"], 1):
+            lines.append(
+                f"{i}. {item['character']} · {item['voice']} · {item['language']} {item['text'][:45]}"
+            )
+        yield event.plain_result("\n".join([*lines, "10 分钟内使用 /播放台词 序号"]))
+
+    @filter.command("播放台词", alias={"mrfz_play"})
+    async def play_search(self, event: AstrMessageEvent, index: int = 1):
+        key = (event.unified_msg_origin, str(event.get_sender_id()))
+        stamp, items = self._last_search.get(key, (0, []))
+        if time.monotonic() - stamp > 600 or not 1 <= index <= len(items):
+            yield event.plain_result("序号无效或结果已过期，请重新搜索。")
+            return
+        record, text = await self._playback(items[index - 1])
+        if text:
+            yield event.plain_result(text)
+        yield (
+            event.chain_result([record])
+            if record
+            else event.plain_result("本地语音已不可用。")
+        )
+
+    @filter.command("方舟收藏夹", alias={"mrfz_lists"})
+    async def list_favorites(
+        self, event: AstrMessageEvent, name: str = "", page: int = 1
+    ):
+        lists = self.voice_mgr.library.data["playlists"]
+        if not name:
+            lines = [f"{p['name']} · {len(p['items'])} 条" for p in lists]
+        else:
+            items = next((p["items"] for p in lists if p["name"] == name), [])
+            lines = [
+                f"{n}. {x['character']} · {x['voice']} · {x['language']}"
+                for n, x in enumerate(items, 1)
+            ]
+        if not lines:
+            yield event.plain_result("没有可展示的收藏。")
+            return
+        pages = (len(lines) + 19) // 20
+        page = max(1, min(page, pages))
+        yield event.plain_result(
+            f"收藏夹 · {page}/{pages}\n" + "\n".join(lines[20 * (page - 1) : 20 * page])
+        )
+
+    @filter.command("播放收藏", alias={"mrfz_favorite"})
+    async def play_favorite(
+        self, event: AstrMessageEvent, name: str = "收藏", index: int = 0
+    ):
+        await self._scan_if_needed()
+        lists = self.voice_mgr.library.data["playlists"]
+        items = next((p["items"] for p in lists if p["name"] == name), [])
+        if not items or not 0 <= index <= len(items):
+            yield event.plain_result("没有这条收藏，请查看 /方舟收藏夹")
+            return
+        item = items[index - 1] if index else random.choice(items)
+        record, text = await self._playback(item)
+        if text:
+            yield event.plain_result(text)
+        yield (
+            event.chain_result([record])
+            if record
+            else event.plain_result("该收藏暂时没有本地录音。")
+        )
+
+    async def _edit_library(
+        self,
+        *,
+        name="",
+        scope="",
+        trigger="",
+        character="",
+        voice="",
+        lang="auto",
+        index=None,
+    ):
+        """Apply validated edits from administrator commands without mutating saved lists in place.
+
+        Args:
+            name: Playlist name.
+            scope: Session ID for a local pool.
+            trigger: Pool trigger phrase.
+            character: Archive for the new item, or empty for a deletion.
+            voice: Line title for an addition.
+            lang: Language alias or auto.
+            index: One-based index to remove from a playlist.
+
+        Returns:
+            A short confirmation suitable for the current chat.
+        """
+        await self._scan_if_needed()
+        library = self.voice_mgr.library
+        payload = {"revision": library.revision, **copy.deepcopy(library.data)}
+        if character:
+            character, _ = self.voice_mgr.resolve_character_reference(character)
+            code = (
+                "auto"
+                if lang in ("auto", "自动", "")
+                else self.voice_mgr.LANG_ALIAS.get(lang.lower())
+            )
+            if not character or not code:
+                return "档案或语言无效。"
+            resolved = (
+                self.voice_mgr.choose_language(
+                    character, self.plugin_config.language_priority, voice
+                )
+                if code == "auto"
+                else code
+            )
+            if not self.voice_mgr.get_voice_path(character, voice, resolved):
+                return "所选台词没有可用的本地录音。"
+            item = {"character": character, "voice": voice, "language": code}
+        if scope:
+            pools = payload["pools"]
+            match = next(
+                (p for p in pools if p["scope"] == scope and p["trigger"] == trigger),
+                None,
+            )
+            if character:
+                if match:
+                    return "该会话已有同名语音池，请从控制台编辑或先解绑。"
+                pools.append(
+                    {
+                        "trigger": trigger,
+                        "scope": scope,
+                        "mode": "random",
+                        "items": [item],
+                    }
+                )
+            elif match:
+                pools.remove(match)
+            else:
+                return "未找到当前会话的绑定。"
+        else:
+            playlists = payload["playlists"]
+            target = next((p for p in playlists if p["name"] == name), None)
+            if character:
+                if not target:
+                    target = {"name": name, "items": []}
+                    playlists.append(target)
+                if item in target["items"]:
+                    return "该语音已收藏。"
+                target["items"].append(item)
+            elif target and index and 1 <= index <= len(target["items"]):
+                target["items"].pop(index - 1)
+            else:
+                return "收藏序号无效。"
+        try:
+            library.save(payload)
+        except ValueError as exc:
+            return str(exc)
+        except OSError:
+            return "写入失败，请检查存储权限。"
+        return f"已更新{('当前会话绑定「' + trigger) if scope else ('收藏夹「' + name)}」。"
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("方舟收藏")
+    async def add_favorite(
         self,
         event: AstrMessageEvent,
-    ) -> None:
-        """监听所有消息并处理自定义触发词。"""
-        msg = event.message_str.strip()
-
-        if msg not in self.custom_mappings:
-            return
-
-        cfg = self.custom_mappings[msg]
-
-        if not isinstance(cfg, dict):
-            logger.warning(f"忽略格式错误的自定义指令: {msg!r}")
-            return
-
-        if not self._valid_binding(cfg):
-            logger.warning(f"忽略字段无效的自定义指令: {msg!r}")
-            return
-
-        # 启动扫描完成前索引还是空的，命中触发词时先等它结束。
-        if not self._startup_task.done():
-            await self._startup_task
-
-        character = cfg["character"]
-        voice = cfg["voice"]
-        lang_code = cfg.get("lang")
-
-        resolved_character, options = self.voice_mgr.resolve_character_reference(
-            character
+        character: str,
+        voice: str,
+        lang: str = "auto",
+        name: str = "收藏",
+    ):
+        yield event.plain_result(
+            await self._edit_library(
+                name=name, character=character, voice=voice, lang=lang
+            )
         )
 
-        if not resolved_character:
-            if options:
-                logger.warning(
-                    f"自定义语音绑定未指定具体皮肤，已跳过: {msg!r} -> {character}"
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("取消方舟收藏")
+    async def remove_favorite(self, event: AstrMessageEvent, name: str, index: int):
+        yield event.plain_result(await self._edit_library(name=name, index=index))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("本群绑定语音")
+    async def bind_here(
+        self,
+        event: AstrMessageEvent,
+        trigger: str,
+        character: str,
+        voice: str,
+        lang: str = "auto",
+    ):
+        yield event.plain_result(
+            await self._edit_library(
+                scope=event.unified_msg_origin,
+                trigger=trigger,
+                character=character,
+                voice=voice,
+                lang=lang,
+            )
+        )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("本群解绑语音")
+    async def unbind_here(self, event: AstrMessageEvent, trigger: str):
+        yield event.plain_result(
+            await self._edit_library(scope=event.unified_msg_origin, trigger=trigger)
+        )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("本群语音开关")
+    async def toggle_triggers(self, event: AstrMessageEvent, switch: str):
+        if switch not in {"开", "关"}:
+            yield event.plain_result("用法：/本群语音开关 开 或 关")
+            return
+        sid = event.unified_msg_origin
+        async with self.voice_page._config_lock:
+            snapshot = self.config_store.snapshot()
+            disabled = snapshot["config"]["disabled_trigger_sessions"]
+            if switch == "关" and sid not in disabled:
+                disabled.append(sid)
+            elif switch == "开" and sid in disabled:
+                disabled.remove(sid)
+            try:
+                self._apply_config(
+                    self.config_store.save(snapshot["config"], snapshot["revision"])
                 )
+                message = f"本会话快捷语音已{switch}。"
+            except (ValueError, OSError):
+                message = "无法保存开关，请检查会话 SID 和配置权限。"
+        yield event.plain_result(message)
+
+    @filter.command("猜干员语音", alias={"mrfz_quiz"})
+    async def quiz(self, event: AstrMessageEvent):
+        sid = event.unified_msg_origin
+        await self._scan_if_needed()
+        start = time.monotonic()
+        if sid in self._quizzes and start - self._quizzes[sid][0] < 90:
+            yield event.plain_result("本轮仍在进行，使用 /猜干员 名称 作答。")
             return
-
-        character = resolved_character
-
-        if not lang_code:
-            lang_code = self.voice_mgr.choose_language(
-                character,
-                self.plugin_config.language_priority,
-            )
-
-        if lang_code == "nodownload":
-            logger.warning(f"自定义语音尚未下载: {character} {voice}")
+        if self._cooldown_remaining(event, "quiz", 10):
+            yield event.plain_result("请稍候再开一轮。")
             return
-
-        repaired, message = await self._repair_voice_mapping_if_needed(
-            character,
-            lang_code,
+        archives = [
+            name for name in self.voice_mgr.voice_index if not name.endswith("皮肤")
+        ]
+        if not archives:
+            yield event.plain_result("没有可供竞猜的本地语音。")
+            return
+        character = random.choice(archives)
+        language = self.voice_mgr.choose_language(
+            character, self.plugin_config.language_priority
         )
-
-        if not repaired:
-            logger.warning(
-                f"自定义语音旧缓存校正失败: {character}/{lang_code}: {message}"
-            )
+        voices = self.voice_mgr.get_available_voices(character, language)
+        if not voices:
+            yield event.plain_result("该档案没有可用的录音，请稍后重试。")
             return
-
-        path = self.voice_mgr.get_voice_path(
-            character,
-            voice,
-            lang_code,
+        voice = random.choice(voices)
+        item = {"character": character, "language": language, "voice": voice}
+        record, _ = await self._playback(item, reveal=False)
+        if not record:
+            yield event.plain_result("录音不可用，请稍后重试。")
+            return
+        self._quizzes = {s: v for s, v in self._quizzes.items() if start - v[0] < 90}
+        if sid in self._quizzes:
+            yield event.plain_result("本轮仍在进行。")
+            return
+        self._quizzes[sid] = (
+            time.monotonic(),
+            self.voice_mgr._base_character(character),
         )
+        yield event.plain_result(
+            "听声音猜干员！90 秒内发送 /猜干员 名称，或 /揭晓干员。"
+        )
+        yield event.chain_result([record])
 
-        if path:
-            logger.info(f"触发自定义语音: {msg} -> {character} {voice}")
-            await event.send(
-                MessageChain(
-                    [
-                        Record.fromFileSystem(str(path)),
-                    ]
-                )
-            )
+    @filter.command("猜干员")
+    async def quiz_answer(self, event: AstrMessageEvent, answer: str):
+        sid = event.unified_msg_origin
+        game = self._quizzes.get(sid)
+        if not game:
+            yield event.plain_result("发送 /猜干员语音 开始一轮。")
+            return
+        stamp, correct = game
+        if time.monotonic() - stamp >= 90:
+            self._quizzes.pop(sid)
+            yield event.plain_result(f"时间到！答案是 {correct}。")
+        elif (
+            self.voice_mgr.resolve_operator_alias(answer).casefold()
+            == correct.casefold()
+        ):
+            self._quizzes.pop(sid)
+            yield event.plain_result(f"猜对了！答案是 {correct}。")
         else:
-            logger.warning(f"自定义语音文件缺失: {character} {voice}")
+            yield event.plain_result("还没猜中，继续试试。")
+
+    @filter.command("揭晓干员")
+    async def quiz_reveal(self, event: AstrMessageEvent):
+        game = self._quizzes.pop(event.unified_msg_origin, None)
+        yield event.plain_result(
+            f"答案是 {game[1]}。" if game else "本会话没有进行中的竞猜。"
+        )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("检查方舟语音更新")
+    async def check_updates(self, event: AstrMessageEvent, character: str = ""):
+        await self._scan_if_needed()
+        yield event.plain_result("正在核对 PRTS 资源清单…")
+        try:
+            result = await self.voice_mgr.incremental_update(
+                "" if character == "全部" else character, False
+            )
+        except ValueError as exc:
+            yield event.plain_result(str(exc))
+            return
+        lines = [
+            f"{r['character']} · 缺少 {r['missing']}，失败 {r['failed']}"
+            for r in result["items"]
+            if r["missing"] or r["failed"]
+        ]
+        yield event.plain_result("\n".join([result["message"], *lines[:30]]))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("补全方舟语音", alias={"更新方舟语音"})
+    async def fill_updates(self, event: AstrMessageEvent, character: str):
+        await self._scan_if_needed()
+        yield event.plain_result("正在补全缺失语音，已有文件将保留…")
+        try:
+            result = await self.voice_mgr.incremental_update(
+                "" if character == "全部" else character, True
+            )
+            yield event.plain_result(result["message"])
+        except ValueError as exc:
+            yield event.plain_result(str(exc))
 
     # ================== 指令处理 ==================
 
@@ -683,13 +997,21 @@ class MyPlugin(Star):
             matches = difflib.get_close_matches(
                 character,
                 all_names,
-                n=1,
+                n=5,
                 cutoff=constants.FUZZY_MATCH_THRESHOLD,
             )
 
             guessed_character = None
 
-            if matches:
+            if (
+                len(matches) > 1
+                and character not in self.voice_mgr.cached_operator_names()
+            ):
+                yield event.plain_result(
+                    "本地有多个相近档案，请指定完整名称：" + "、".join(matches)
+                )
+                return
+            if matches and character not in self.voice_mgr.cached_operator_names():
                 guessed_character = matches[0]
 
                 yield event.plain_result(
@@ -753,6 +1075,7 @@ class MyPlugin(Star):
             target_lang = self.voice_mgr.choose_language(
                 character,
                 self.plugin_config.language_priority,
+                voice.strip() if voice else None,
             )
 
         if target_lang == "nodownload":
@@ -791,19 +1114,14 @@ class MyPlugin(Star):
             yield event.plain_result(f"不支持的语音名称: {voice}")
             return
 
-        path = self.voice_mgr.get_voice_path(
-            character,
-            voice,
-            target_lang,
+        record, text = await self._playback(
+            {"character": character, "voice": voice, "language": target_lang}
         )
-
-        if path:
-            yield event.plain_result(f"播放 {character}: {voice}")
-            yield event.chain_result(
-                [
-                    Record.fromFileSystem(str(path)),
-                ]
+        if record:
+            yield event.plain_result(
+                f"播放 {character} · {voice}" + (f"\n{text}" if text else "")
             )
+            yield event.chain_result([record])
         else:
             yield event.plain_result(f"文件未找到: {voice}")
 
@@ -937,6 +1255,7 @@ class MyPlugin(Star):
         resolved_lang = lang_code or self.voice_mgr.choose_language(
             character,
             self.plugin_config.language_priority,
+            voice,
         )
 
         if resolved_lang != "nodownload":
@@ -1092,7 +1411,10 @@ class MyPlugin(Star):
             )
 
             chain = [
-                Plain("已生成帮助文档与索引列表：\n"),
+                Plain(
+                    "本地语音 · /方舟台词搜索 关键词、/播放台词 序号、/方舟收藏夹、/播放收藏、/猜干员语音\n"
+                    "管理员 · /检查方舟语音更新、/补全方舟语音 干员、/本群语音开关 开或关\n"
+                ),
                 Image.fromFileSystem(str(help_img_path)),
                 Image.fromFileSystem(str(list_img_path)),
             ]

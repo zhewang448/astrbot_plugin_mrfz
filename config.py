@@ -23,25 +23,52 @@ class PluginConfig:
     language_priority: list[str] = field(default_factory=lambda: list(constants.DEFAULT_LANGUAGE_PRIORITY))
     download_languages: list[str] = field(default_factory=lambda: list(constants.DEFAULT_DOWNLOAD_LANGUAGES))
     page_style: str = "modern"
+    show_voice_text: bool = False
+    normalize_volume: bool = False
+    trigger_cooldown: int = 3
+    disabled_trigger_sessions: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, config) -> "PluginConfig":
         booleans = {}
-        for key in ("auto_download", "allow_public_auto_download", "auto_download_skin"):
-            value = config.get(key, True)
+        for key in (
+            "auto_download",
+            "allow_public_auto_download",
+            "auto_download_skin",
+            "show_voice_text",
+            "normalize_volume",
+        ):
+            value = config.get(key, key not in ("show_voice_text", "normalize_volume"))
             if not isinstance(value, bool):
                 raise ValueError(f"{key} 必须是开关值")
             booleans[key] = value
+        cooldown = config.get("trigger_cooldown", 3)
+        if type(cooldown) is not int or not 0 <= cooldown <= 3600:
+            raise ValueError("冷却时间必须为 0 到 3600 的整数秒数")
+        disabled = config.get("disabled_trigger_sessions", [])
+        if not isinstance(disabled, list) or any(
+            not isinstance(sid, str)
+            or len(sid.split(":", 2)) != 3
+            or not all(part.strip() for part in sid.split(":", 2))
+            for sid in disabled
+        ):
+            raise ValueError("请填入完整会话 SID，如 bot:GroupMessage:12345")
         style = config.get("page_style", "modern")
         if style not in ("modern", "classic"):
             raise ValueError("管理页面样式必须是新版或经典版")
         return cls(
             **booleans,
+            trigger_cooldown=cooldown,
+            disabled_trigger_sessions=list(
+                dict.fromkeys(sid.strip() for sid in disabled)
+            ),
             language_priority=constants.normalize_languages(
                 config.get("default_language_rank", constants.DEFAULT_LANGUAGE_PRIORITY)
             ),
             download_languages=constants.normalize_languages(
-                config.get("auto_download_language", constants.DEFAULT_DOWNLOAD_LANGUAGES)
+                config.get(
+                    "auto_download_language", constants.DEFAULT_DOWNLOAD_LANGUAGES
+                )
             ),
             page_style=style,
         )
@@ -52,9 +79,17 @@ class PluginConfig:
             "auto_download": self.auto_download,
             "allow_public_auto_download": self.allow_public_auto_download,
             "auto_download_skin": self.auto_download_skin,
-            "default_language_rank": [constants.LANGUAGE_MAP[code]["name"] for code in self.language_priority],
-            "auto_download_language": [constants.LANGUAGE_MAP[code]["name"] for code in self.download_languages],
+            "default_language_rank": [
+                constants.LANGUAGE_MAP[code]["name"] for code in self.language_priority
+            ],
+            "auto_download_language": [
+                constants.LANGUAGE_MAP[code]["name"] for code in self.download_languages
+            ],
             "page_style": self.page_style,
+            "show_voice_text": self.show_voice_text,
+            "normalize_volume": self.normalize_volume,
+            "trigger_cooldown": self.trigger_cooldown,
+            "disabled_trigger_sessions": self.disabled_trigger_sessions.copy(),
         }
 
 

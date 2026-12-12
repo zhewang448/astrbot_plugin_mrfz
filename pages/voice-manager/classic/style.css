@@ -1,29 +1,29 @@
 :root {
   color-scheme: light;
-  --bg: #eef1f0;
-  --bg-grid: rgba(30, 54, 54, 0.055);
+  --bg: #edf1f1;
+  --bg-grid: rgba(40, 60, 64, 0.032);
   --surface: rgba(255, 255, 255, 0.92);
   --surface-solid: #ffffff;
   --surface-alt: #f5f7f6;
   --surface-strong: #e8ecea;
   --text: #172322;
   --text-soft: #5b6a68;
-  --muted: #81908e;
+  --muted: #596b6d;
   --line: #ccd5d2;
-  --line-strong: #aebbb7;
-  --yellow: #e5b900;
-  --yellow-ink: #3b3100;
-  --cyan: #0c9ba0;
+  --line-strong: #a9b8ba;
+  --yellow: #f4c829;
+  --yellow-ink: #241f0a;
+  --cyan: #007578;
   --cyan-soft: #d7f0ef;
-  --red: #c94d48;
+  --red: #b4423e;
   --red-soft: #f8dfdd;
-  --green: #258864;
+  --green: #1b7355;
   --green-soft: #dff1e9;
-  --orange: #ca7129;
+  --orange: #995414;
   --shadow: 0 18px 48px rgba(26, 47, 44, 0.12);
-  --shadow-small: 0 8px 24px rgba(26, 47, 44, 0.08);
+  --shadow-small: 0 3px 8px rgba(26, 47, 44, 0.045);
   --radius: 3px;
-  --sidebar: 248px;
+  --sidebar: 232px;
   --topbar: 76px;
   font-family:
     Inter, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", system-ui,
@@ -32,16 +32,16 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0d1314;
+  --bg: #101519;
   --bg-grid: rgba(119, 173, 170, 0.045);
-  --surface: rgba(22, 31, 32, 0.94);
-  --surface-solid: #161f20;
-  --surface-alt: #1b2728;
-  --surface-strong: #223132;
+  --surface: rgba(24, 33, 37, 0.98);
+  --surface-solid: #182125;
+  --surface-alt: #1d292d;
+  --surface-strong: #233338;
   --text: #edf5f3;
   --text-soft: #a9b9b6;
-  --muted: #71827f;
-  --line: #2c3d3d;
+  --muted: #9aafae;
+  --line: #314448;
   --line-strong: #405554;
   --yellow: #f2c600;
   --yellow-ink: #201b00;
@@ -130,8 +130,7 @@ select:focus-visible {
   min-width: 0;
   padding: 0 26px;
   border-bottom: 1px solid var(--line-strong);
-  background: color-mix(in srgb, var(--surface-solid) 92%, transparent);
-  backdrop-filter: blur(18px);
+  background: var(--surface-solid);
 }
 
 .topbar::after {
@@ -163,13 +162,12 @@ select:focus-visible {
   height: 42px;
   place-items: center;
   color: var(--yellow);
-  border: 1px solid var(--line-strong);
-  background: var(--surface-alt);
+  background: #1b2629;
   clip-path: polygon(0 0, 82% 0, 100% 18%, 100% 100%, 0 100%);
 }
 
 .brand-mark svg {
-  width: 28px;
+  width: 36px;
   fill: none;
   stroke: currentColor;
   stroke-linecap: square;
@@ -193,7 +191,7 @@ select:focus-visible {
   margin: 0;
   color: var(--muted);
   font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -229,7 +227,7 @@ select:focus-visible {
   border: 1px solid var(--line);
   border-radius: 2px;
   font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
 }
@@ -249,7 +247,9 @@ select:focus-visible {
   display: flex;
   height: calc(100vh - var(--topbar));
   flex-direction: column;
-  padding: 24px 14px 17px;
+  padding: 20px 12px 14px;
+  overflow-y: auto;
+  scrollbar-width: thin;
   border-right: 1px solid var(--line);
   background: color-mix(in srgb, var(--surface-solid) 88%, transparent);
   backdrop-filter: blur(14px);
@@ -268,10 +268,10 @@ select:focus-visible {
   position: relative;
   display: grid;
   width: 100%;
-  grid-template-columns: 32px 1fr;
+  grid-template-columns: 23px minmax(0, 1fr) auto;
   gap: 9px;
   align-items: center;
-  padding: 12px 12px;
+  padding: 9px 12px;
   text-align: left;
   border: 1px solid transparent;
   border-radius: var(--radius);
@@ -302,6 +302,8 @@ select:focus-visible {
 }
 
 .nav-code {
+  grid-column: 3;
+  grid-row: 1;
   color: var(--muted);
   font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   font-size: 11px;
@@ -319,8 +321,8 @@ select:focus-visible {
 .nav-item small {
   margin-top: 3px;
   color: var(--muted);
-  font-size: 9px;
-  letter-spacing: 0.08em;
+  font-size: 11px;
+  letter-spacing: 0.045em;
   text-transform: uppercase;
 }
 
@@ -339,8 +341,8 @@ select:focus-visible {
 
 .sidebar-status > span {
   color: var(--muted);
-  font: 700 9px/1.2 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
-  letter-spacing: 0.12em;
+  font: 700 11px/1.3 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  letter-spacing: 0.06em;
 }
 
 .sidebar-status > b {
@@ -371,7 +373,7 @@ select:focus-visible {
 .workspace {
   grid-area: workspace;
   min-width: 0;
-  padding: 34px clamp(20px, 4vw, 56px) 100px;
+  padding: 28px clamp(18px, 3vw, 48px) 100px;
 }
 
 .view {
@@ -395,7 +397,7 @@ select:focus-visible {
   align-items: flex-end;
   justify-content: space-between;
   gap: 24px;
-  margin-bottom: 27px;
+  margin-bottom: 21px;
 }
 
 .page-heading.compact {
@@ -404,13 +406,13 @@ select:focus-visible {
 
 .page-heading h2 {
   margin: 7px 0 6px;
-  font-size: clamp(28px, 4vw, 43px);
+  font-size: clamp(26px, 3vw, 34px);
   line-height: 1.05;
   letter-spacing: -0.035em;
 }
 
 .page-heading.compact h2 {
-  font-size: clamp(26px, 3.6vw, 38px);
+  font-size: clamp(24px, 2.8vw, 32px);
 }
 
 .page-heading p:last-child {
@@ -473,7 +475,7 @@ select:focus-visible {
 .button-small {
   min-height: 29px;
   padding: 5px 9px;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .button-wide {
@@ -538,21 +540,19 @@ select:focus-visible {
 }
 
 .stat-card {
-  min-height: 145px;
-  padding: 21px;
+  min-height: 134px;
+  padding: 18px;
   overflow: hidden;
 }
 
 .stat-card::after {
-  position: absolute;
-  right: -14px;
-  bottom: -28px;
-  width: 86px;
-  height: 86px;
   content: "";
-  transform: rotate(45deg);
-  border: 1px solid var(--line);
-  opacity: 0.55;
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 45px;
+  height: 8px;
+  background: repeating-linear-gradient(-55deg, var(--line) 0 3px, transparent 3px 6px);
 }
 
 .stat-card .stat-top {
@@ -560,7 +560,7 @@ select:focus-visible {
   align-items: center;
   justify-content: space-between;
   color: var(--muted);
-  font: 700 9px/1.2 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font: 700 11px/1.3 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   letter-spacing: 0.1em;
 }
 
@@ -571,7 +571,7 @@ select:focus-visible {
 
 .stat-card strong {
   display: block;
-  margin-top: 18px;
+  margin-top: 12px;
   font: 760 clamp(27px, 3vw, 37px)/1 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 
@@ -652,8 +652,8 @@ select:focus-visible {
 .integrity-gauge small {
   margin-top: 5px;
   color: var(--muted);
-  font: 700 8px/1.2 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
-  letter-spacing: 0.12em;
+  font: 700 11px/1.2 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  letter-spacing: 0.06em;
 }
 
 .storage-legend {
@@ -689,8 +689,8 @@ select:focus-visible {
 
 .quick-grid button {
   position: relative;
-  min-height: 96px;
-  padding: 16px;
+  min-height: 100px;
+  padding: 12px 15px;
   overflow: hidden;
   text-align: left;
   border: 1px solid var(--line);
@@ -701,7 +701,7 @@ select:focus-visible {
 .quick-grid button::after {
   position: absolute;
   right: 11px;
-  bottom: 7px;
+  top: 10px;
   content: "↗";
   color: var(--muted);
   font-size: 20px;
@@ -722,9 +722,9 @@ select:focus-visible {
 
 .quick-grid span {
   max-width: 145px;
-  margin-top: 8px;
+  margin-top: 4px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -760,7 +760,7 @@ select:focus-visible {
   place-items: center;
   color: var(--cyan);
   border: 1px solid var(--line);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .timeline-item b,
@@ -774,13 +774,13 @@ select:focus-visible {
   display: block;
   margin-top: 4px;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .timeline-item time,
 .audit-item time {
   color: var(--muted);
-  font: 9px/1.4 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font: 11px/1.4 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 
 .filter-bar {
@@ -836,7 +836,7 @@ input:not([type="checkbox"]):not([type="file"]):not([type="search"]) {
   padding: 0 7px;
   text-align: right;
   color: var(--muted);
-  font: 700 10px/1.4 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font: 700 11px/1.4 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 
 .archive-grid {
@@ -921,7 +921,7 @@ input:not([type="checkbox"]):not([type="file"]):not([type="search"]) {
 .archive-card .archive-code {
   margin-top: 5px;
   color: var(--muted);
-  font: 8px/1.2 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font: 11px/1.2 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   letter-spacing: 0.08em;
 }
 
@@ -945,13 +945,13 @@ input:not([type="checkbox"]):not([type="file"]):not([type="search"]) {
   padding: 3px 5px;
   color: var(--text-soft);
   border: 1px solid var(--line);
-  font: 700 8px/1 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font: 700 11px/1 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 
 .archive-counts {
   flex: 0 0 auto;
   color: var(--muted);
-  font: 9px/1.2 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font: 11px/1.2 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 
 .empty-state {
@@ -1124,7 +1124,7 @@ input:not([type="checkbox"]):not([type="file"]):not([type="search"]) {
   place-items: center;
   color: var(--cyan);
   border: 1px solid var(--line);
-  font: 700 10px/1 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font: 700 11px/1 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 
 .task-item b,
@@ -1141,7 +1141,7 @@ input:not([type="checkbox"]):not([type="file"]):not([type="search"]) {
   overflow: hidden;
   margin: 4px 0 0;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1149,7 +1149,7 @@ input:not([type="checkbox"]):not([type="file"]):not([type="search"]) {
 .task-status {
   padding: 4px 7px;
   border: 1px solid var(--line);
-  font: 700 8px/1 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font: 700 11px/1 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   text-transform: uppercase;
 }
 
@@ -1190,7 +1190,7 @@ input:not([type="checkbox"]):not([type="file"]):not([type="search"]) {
 
 .integrity-gauge > span {
   color: var(--muted);
-  font: 700 8px/1.2 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font: 700 11px/1.2 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 
 .integrity-copy {
@@ -1232,7 +1232,7 @@ input:not([type="checkbox"]):not([type="file"]):not([type="search"]) {
 .report-summary small {
   margin-top: 5px;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .table-wrap {
@@ -1255,7 +1255,7 @@ td {
 
 th {
   color: var(--muted);
-  font: 700 9px/1.2 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font: 700 11px/1.3 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   letter-spacing: 0.08em;
   white-space: nowrap;
 }
@@ -1278,7 +1278,7 @@ td strong {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .availability::before {
@@ -1299,7 +1299,7 @@ td strong {
   padding: 3px 7px;
   border: 1px solid var(--line-strong);
   color: var(--accent);
-  font: 700 9px/1 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font: 700 11px/1 "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 
 .alias-source.is-custom {
@@ -1319,7 +1319,7 @@ td strong {
 
 .muted {
   color: var(--muted) !important;
-  font-size: 10px !important;
+  font-size: 11px !important;
 }
 
 .drawer {
@@ -1413,7 +1413,7 @@ td strong {
   padding: 11px 26px;
   color: var(--muted);
   border-bottom: 1px solid var(--line);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .voice-legend span {
@@ -1494,7 +1494,7 @@ td strong {
 .voice-size {
   overflow: hidden;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1630,13 +1630,13 @@ td strong {
 .preview-metrics span {
   margin-top: 5px;
   color: var(--text-soft);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .preview-metrics small {
   margin-top: 4px;
   color: var(--muted);
-  font-size: 8px;
+  font-size: 11px;
 }
 
 .preview-metrics .is-warning strong {
@@ -1659,7 +1659,7 @@ td strong {
 .preview-warnings p,
 .preview-note {
   margin: 0 !important;
-  font-size: 9px;
+  font-size: 11px;
   line-height: 1.55 !important;
 }
 
@@ -1672,7 +1672,7 @@ td strong {
 .preview-sample summary {
   cursor: pointer;
   color: var(--text-soft);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 700;
 }
 
@@ -1687,14 +1687,14 @@ td strong {
   padding: 4px 6px;
   color: var(--muted);
   border: 1px solid var(--line);
-  font-size: 8px;
+  font-size: 11px;
 }
 
 #modal-fields label span {
   display: block;
   margin-bottom: 6px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 #modal-fields input,
@@ -1924,6 +1924,82 @@ td strong {
     padding-right: 15px;
     padding-left: 15px;
   }
+}
+
+.ui-icon {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+#appearance { flex: none; width: 36px; height: 36px; }
+.topbar-meta { gap: 12px; }
+.nav-item .ui-icon { color: var(--text-soft); }
+.nav-item.is-active { background: #1d292d; border-color: transparent; color: #fff; }
+[data-theme="dark"] .nav-item.is-active { background: #2b3b41; border-color: #45585b; }
+.nav-item.is-active .ui-icon, .nav-item.is-active .nav-code { color: var(--yellow); }
+.nav-item.is-active small { color: #c3d0d0; }
+.nav-item.is-active::before { top: 0; bottom: 0; }
+.sidebar nav { margin-bottom: 18px; gap: 3px; }
+.eyebrow { color: var(--cyan); }
+.page-heading p:last-child { font-size: 14px; }
+.page-heading h2 { letter-spacing: .01em; line-height: 1.25; }
+.button { gap: 8px; font-size: 13px; }
+.button-primary { box-shadow: inset 0 -1px 0 #34260035, inset 0 1px 0 #ffffff47; }
+[data-theme="dark"] .button-warning { color: #271517; }
+.stat-card p { font-size: 12px; }
+.stat-card .stat-top { letter-spacing: .025em; }
+.stat-card:first-child { border-top: 3px solid var(--yellow); padding-top: 16px; }
+.quick-grid .ui-icon { color: var(--cyan); display: block; margin-bottom: 8px; }
+.quick-grid button:hover { background: var(--cyan-soft); }
+.quick-grid b { font-size: 14px; }
+.storage-visual { gap: 15px; }
+.storage-ring {
+  background: var(--surface-solid);
+  border: 1px solid var(--line-strong);
+  box-shadow: inset 0 0 0 7px var(--surface-strong), inset 0 0 0 8px var(--line);
+}
+.storage-ring small { font-size: 11px; letter-spacing: .04em; }
+.storage-ring strong { font-size: clamp(15px, 1.4vw, 19px); }
+
+.storage-legend div { font-size: 12px; }
+.storage-legend { min-width: 126px; }
+.empty-glyph { display: grid; place-items: center; background: var(--cyan-soft); border-color: transparent; }
+.empty-glyph .ui-icon { width: 25px; height: 25px; }
+.empty-state p { font-size: 14px; }
+.panel { min-width: 0; }
+@media (min-width: 761px) and (max-width: 1120px) {
+  .dashboard-grid { grid-template-columns: 1fr; }
+  .storage-visual { min-height: 150px; justify-content: center; gap: 12%; }
+}
+@media (max-width: 760px) {
+  .stat-grid, .quick-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
+  .stat-card, .stat-card:first-child { padding: 13px; min-height: 108px; }
+  .stat-card .stat-top { font-size: 11px; letter-spacing: 0; }
+  .stat-card .stat-icon { display: none; }
+  .stat-card strong { font-size: 25px; }
+  .stat-card p { font-size: 11px; }
+  .panel { padding: 16px; }
+  .workspace { padding-top: 18px; }
+  .topbar-meta { gap: 8px; }
+  .page-heading { margin-bottom: 16px; }
+  .page-heading p:last-child { font-size: 13px; }
+  .page-heading > .button { margin-top: 12px; }
+  .storage-visual { min-height: 130px; flex-direction: row; }
+  .storage-ring { width: 125px; height: 125px; }
+  .storage-ring strong { font-size: 16px; }
+  .quick-grid button { padding: 10px; }
+  .quick-grid span { font-size: 11px; }
+}
+@media (max-width: 360px) {
+  .version-chip { display: none; }
+  .storage-ring { width: 105px; height: 105px; }
+  .storage-ring strong { font-size: 14px; }
+  .stat-card, .stat-card:first-child { padding: 10px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,0 +1,606 @@
+.vl {
+  --vl-panel: var(--surface-solid, var(--surface));
+  --vl-tone: var(--accent, var(--text));
+  --vl-radius: var(--radius, 10px);
+  --vl-c: var(--accent, var(--yellow));
+  color: var(--ink, var(--text));
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  max-width: 1320px;
+  margin: auto;
+}
+.vl [hidden] {
+  display: none !important;
+}
+.vl h2,
+.vl h3 {
+  margin: 0;
+  font-weight: 650;
+}
+.vl h2 {
+  font-size: 23px;
+}
+.vl h3 {
+  font-size: 17px;
+}
+.vl-head,
+.vl-bar,
+.vl article,
+.vl-actions,
+.vl-tabs,
+.vl-search,
+.vl-track {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.vl-head,
+.vl article,
+.vl-bar,
+.vl-track {
+  justify-content: space-between;
+}
+.vl-head {
+  margin-bottom: 22px;
+}
+.vl button,
+.vl input,
+.vl select,
+.vl-retry {
+  background: var(--vl-panel);
+  color: inherit;
+  border-radius: var(--radius, 7px);
+  border: 1px solid var(--line-strong);
+  font: inherit;
+  padding: 8px 12px;
+  min-height: 38px;
+  min-width: 0;
+  max-width: 100%;
+  transition:
+    background 0.18s,
+    border-color 0.18s,
+    transform 0.18s;
+}
+.vl button,
+.vl-retry {
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vl button:hover,
+.vl-retry:hover {
+  border-color: var(--vl-c);
+  transform: translateY(-1px);
+}
+.vl button:active {
+  transform: scale(0.97);
+}
+.vl button:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+.vl .vl-accent,
+.vl button[aria-pressed="true"] {
+  color: var(--accent-ink, var(--yellow-ink));
+  background: var(--vl-c);
+  border-color: transparent;
+  font-weight: 600;
+}
+.vl button[aria-pressed="false"] {
+  background: none;
+  border-color: transparent;
+}
+
+.vl-search {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 18px;
+}
+.vl-bar {
+  min-height: 64px;
+  padding: 12px 0;
+}
+.vl article,
+.vl section,
+.vl details {
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+}
+.vl article > div:first-child,
+.vl-player .vl-track {
+  flex: 1 1 265px;
+  min-width: 0;
+}
+.vl p,
+.vl span {
+  color: var(--muted, var(--ink-muted));
+  line-height: 1.65;
+}
+.vl article p {
+  margin: 5px 0 0;
+  color: inherit;
+}
+.vl article b {
+  margin-right: 10px;
+  font-size: 15px;
+}
+.vl article {
+  animation: voiceIn 0.34s both cubic-bezier(0.2, 0.75, 0.3, 1);
+  animation-delay: calc(var(--i, 0) * 24ms);
+}
+.vl summary {
+  cursor: pointer;
+  font-size: 16px;
+}
+.vl summary span {
+  font-size: 13px;
+  padding-left: 6px;
+}
+.vl details[open] summary,
+.vl section h3 {
+  margin-bottom: 18px;
+}
+.vl details .vl-actions {
+  margin-bottom: 10px;
+}
+.vl dialog {
+  width: min(425px, 92vw);
+  background: var(--vl-panel);
+  color: inherit;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  padding: 24px;
+  max-height: 85dvh;
+}
+.vl dialog[open] {
+  animation: voiceIn 0.22s both;
+}
+.vl dialog::backdrop {
+  background: #07101788;
+  backdrop-filter: blur(6px);
+}
+.vl dialog label {
+  display: grid;
+  gap: 6px;
+  padding: 8px 0;
+}
+.vl dialog h3 {
+  margin-bottom: 16px;
+}
+.vl dialog .vl-actions {
+  justify-content: flex-end;
+}
+.vl dialog [role="alert"] {
+  color: var(--damaged, var(--red));
+}
+
+.vl .vl-icon {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.75;
+  flex: none;
+}
+.vl button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: center;
+}
+.vl [data-pane] {
+  background: var(--vl-panel);
+  border: 1px solid var(--line);
+  border-radius: var(--vl-radius);
+  padding: 18px 22px 0;
+}
+.vl [data-pane] section:first-child {
+  border: 0;
+  padding-top: 2px;
+}
+.vl [data-pages]:not(:empty) {
+  padding: 12px 0;
+  justify-content: center;
+}
+.vl .vl-tabs {
+  padding: 4px;
+  background: var(--sunken, var(--surface-strong));
+  border-radius: var(--vl-radius);
+  gap: 2px;
+}
+.vl .vl-tabs button {
+  min-height: 34px;
+  padding: 5px 13px;
+  color: var(--ink-2, var(--text-soft));
+  font-weight: 500;
+}
+.vl .vl-tabs button[aria-pressed="true"] {
+  background: var(--vl-panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 5px #0e172714;
+  color: var(--vl-tone);
+  font-weight: 650;
+}
+.app-shell .vl .vl-tabs button[aria-pressed="true"] {
+  background: var(--yellow);
+  color: var(--yellow-ink);
+}
+.vl-field {
+  display: flex;
+  align-items: center;
+  position: relative;
+  flex: 1;
+}
+.vl-field svg {
+  position: absolute;
+  left: 12px;
+  pointer-events: none;
+  color: var(--muted);
+}
+.vl .vl-field input {
+  width: 100%;
+  padding-left: 37px;
+  font-weight: 400;
+}
+.vl input::placeholder {
+  color: var(--muted);
+}
+.vl-search select {
+  min-width: 142px;
+}
+.vl-search button {
+  min-width: 80px;
+}
+.vl .vl-bar {
+  min-height: 51px;
+  padding: 9px 0;
+}
+.vl .vl-bar span {
+  font-size: 13px;
+}
+.vl [data-vl="all"],
+.vl [data-vl="back"],
+.vl .vl-match .vl-actions button {
+  background: none;
+  border: 0;
+  min-height: 34px;
+  color: var(--ink-2, var(--text-soft));
+  font-size: 13px;
+  padding: 7px 10px;
+}
+.vl [data-vl="all"] {
+  color: var(--vl-tone);
+  font-weight: 600;
+  padding-right: 4px;
+}
+.vl .vl-match {
+  display: grid;
+  grid-template-columns: 41px minmax(120px, 0.33fr) 76px minmax(
+      150px,
+      1fr
+    ) 198px;
+  align-items: center;
+  gap: 14px;
+  padding: 15px 22px;
+  margin: 0 -22px;
+  transition: background 0.2s;
+}
+.vl .vl-match:last-child {
+  border-radius: 0 0 var(--vl-radius) var(--vl-radius);
+}
+.vl .vl-match:hover {
+  background: color-mix(in srgb, var(--vl-c) 3%, var(--vl-panel));
+}
+.vl .vl-match[data-playing-row] {
+  background: color-mix(in srgb, var(--vl-c) 8%, var(--vl-panel));
+}
+.vl button.vl-audition {
+  height: 37px;
+  width: 37px;
+  border-radius: 50%;
+  padding: 0;
+  color: var(--vl-tone);
+  background: var(--accent-soft, var(--surface-strong));
+  border-color: transparent;
+}
+.vl .vl-match button.vl-audition:hover,
+.vl .vl-match[data-playing-row] .vl-audition {
+  background: var(--vl-c);
+  color: var(--accent-ink, var(--yellow-ink));
+}
+.vl .vl-audition svg,
+.vl [data-vl="toggle"] svg {
+  fill: currentColor;
+  stroke-width: 1.2;
+}
+.vl .vl-player.is-playing [data-vl="toggle"] svg,
+.vl:has(.is-playing) [data-playing-row] .vl-audition svg {
+  fill: none;
+  stroke-width: 3;
+}
+.vl .vl-credit {
+  display: grid;
+  gap: 2px;
+}
+.vl .vl-credit b {
+  margin: 0;
+  font-size: 15px;
+}
+.vl .vl-credit span {
+  font-size: 13px;
+}
+.vl .vl-locale {
+  font-size: 12px;
+  padding: 2px 8px;
+  justify-self: start;
+  border-radius: var(--radius, 5px);
+  background: var(--sunken, var(--surface-strong));
+  color: var(--ink-2, var(--text-soft));
+  font-weight: 550;
+}
+.vl .vl-match p {
+  margin: 0;
+  line-height: 1.75;
+}
+.vl .vl-match .vl-actions {
+  justify-content: flex-end;
+  gap: 4px;
+}
+.vl .vl-match .vl-actions button:hover,
+.vl .vl-bar button:hover {
+  color: var(--vl-tone);
+  background: var(--sunken, var(--surface-strong));
+}
+.vl .vl-match .vl-actions [data-vl="add"] {
+  border: 1px solid var(--line);
+  padding-inline: 12px;
+}
+.vl .vl-match .vl-actions svg {
+  height: 16px;
+  width: 16px;
+}
+.vl-player {
+  position: sticky;
+  top: calc(var(--topbar, 0px) + 8px);
+  display: grid;
+  grid-template-columns: 44px minmax(145px, 1fr) minmax(
+      165px,
+      2.3fr
+    ) auto auto 32px;
+  gap: 18px;
+  align-items: center;
+  padding: 17px 21px;
+  background: #192239;
+  color: #f3f6ff;
+  border: 1px solid #37445e;
+  border-radius: var(--vl-radius);
+  margin: 12px 0 16px;
+  box-shadow: 0 8px 22px #0f19301a;
+  z-index: 4;
+  animation: voiceIn 0.3s both;
+  --wave: #91beff;
+}
+.app-shell .vl-player {
+  background: #142326;
+  border-color: #314445;
+  --wave: #f5cf51;
+}
+.vl .vl-player .vl-track {
+  display: grid;
+  gap: 3px;
+  font-size: 14px;
+}
+.vl .vl-player span {
+  font-size: 12px;
+  color: #c1ccdf;
+}
+.vl-player time {
+  font:
+    12px/1.4 Consolas,
+    monospace;
+  white-space: nowrap;
+}
+.vl-player canvas {
+  width: 100%;
+  height: 48px;
+  color: var(--wave);
+  display: block;
+}
+.vl-player .vl-wave {
+  position: relative;
+  min-width: 0;
+}
+.vl-player button {
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  min-width: 30px;
+  min-height: 32px;
+  border-color: transparent;
+}
+.vl-player button:focus-visible {
+  outline: 2px solid var(--wave);
+}
+.vl-player button:hover {
+  color: var(--wave);
+}
+.vl-player [data-vl="toggle"] {
+  border-radius: 50%;
+  width: 42px;
+  height: 42px;
+  background: var(--wave);
+  color: #10202d;
+}
+.vl-player [data-vl="toggle"]:hover {
+  color: #182837;
+  filter: brightness(1.15);
+}
+.vl-player .vl-volume {
+  display: flex;
+  align-items: center;
+}
+.vl-player input[type="range"] {
+  cursor: pointer;
+  min-height: 28px;
+  padding: 0;
+  margin: 0;
+  width: 68px;
+  accent-color: var(--wave);
+  background: transparent;
+  border: none;
+}
+.vl-player input[data-seek] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+.vl-wave:focus-within {
+  outline: 2px solid var(--wave);
+  outline-offset: 3px;
+}
+@keyframes voiceIn {
+  from {
+    opacity: 0.4;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (max-width: 1120px) {
+  .vl .vl-match {
+    grid-template-columns: 41px 114px 58px minmax(0, 1fr) 178px;
+    gap: 9px;
+  }
+  .vl .vl-match .vl-actions button {
+    padding-inline: 6px;
+  }
+  .vl-player {
+    grid-template-columns: 42px minmax(140px, 1fr) minmax(
+        80px,
+        1.5fr
+      ) auto 32px 32px;
+    gap: 10px;
+  }
+  .vl-player input[data-volume] {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
+  .vl .vl-match {
+    grid-template-columns: 40px 1fr auto auto;
+    gap: 6px 10px;
+  }
+  .vl .vl-match p {
+    grid-column: 2/-1;
+  }
+  .vl .vl-credit {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    flex-wrap: wrap;
+  }
+  .vl .vl-match .vl-actions {
+    grid-area: 1/4;
+  }
+}
+@media (max-width: 700px) {
+  .vl-head {
+    gap: 14px;
+    margin-bottom: 14px;
+  }
+  .vl .vl-tabs {
+    width: 100%;
+    gap: 0;
+  }
+  .vl .vl-tabs button {
+    flex: 1 0 auto;
+    font-size: 13px;
+    padding: 6px;
+  }
+  .vl [data-pane] {
+    padding: 14px 14px 0;
+  }
+  .vl .vl-field {
+    flex-basis: 100%;
+  }
+  .vl .vl-search {
+    gap: 8px;
+    padding-bottom: 12px;
+  }
+  .vl .vl-search select {
+    flex: 1;
+    min-width: 0;
+  }
+  .vl .vl-search button {
+    min-width: 68px;
+  }
+  .vl .vl-match {
+    margin-inline: -14px;
+    padding: 13px 14px;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    gap: 8px 10px;
+  }
+  .vl .vl-credit {
+    gap: 3px 9px;
+  }
+  .vl .vl-match p {
+    grid-column: 2/-1;
+    font-size: 14px;
+  }
+  .vl .vl-match .vl-actions {
+    grid-area: 3/2/4/-1;
+    justify-content: flex-start;
+    gap: 14px;
+  }
+  .vl .vl-match .vl-actions button {
+    padding-left: 0;
+  }
+  .vl .vl-match .vl-actions [data-vl="add"] {
+    background: transparent;
+    border: 0;
+    padding: 5px;
+  }
+  .vl-player {
+    grid-template-columns: 40px 1fr 32px 32px;
+    padding: 12px;
+    gap: 6px 8px;
+  }
+  .vl-player .vl-wave {
+    grid-area: 2/1/3/-1;
+  }
+  .vl-player .vl-track {
+    grid-area: 1/2;
+    font-size: 13px;
+  }
+  .vl-player time {
+    grid-area: 3/1/4/-1;
+    text-align: right;
+  }
+  .vl-player canvas {
+    height: 38px;
+  }
+  .vl .vl-player .vl-track span {
+    font-size: 11px;
+  }
+  .vl .vl-actions input {
+    width: 100%;
+  }
+  .vl .vl-actions {
+    gap: 5px;
+  }
+  .vl .vl-bar {
+    gap: 4px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vl * {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}

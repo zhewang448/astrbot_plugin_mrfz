@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import re
@@ -108,6 +109,8 @@ class VoicePageManager:
         self._preview_cleanup_lock = threading.Lock()
         self._tasks: Dict[str, dict] = {}
         self._task_handles: Dict[str, asyncio.Task] = {}
+        self._task_runners = {}
+        self._duplicate_lock = asyncio.Lock()
         self._operation_previews: Dict[str, dict] = {}
         self._latest_integrity: dict = self._load_integrity_report()
         # (扫描代次, 数据)：文件变动都会触发重新扫描，代次变化即缓存失效。
@@ -123,6 +126,7 @@ class VoicePageManager:
     def _register_routes(self) -> None:
         routes = [
             ("/ui", self.ui, ["GET"], "Voice page UI preferences"),
+            ("/appearance", self.appearance, ["GET", "POST"], "Dashboard appearance"),
             ("/config", self.read_config, ["GET"], "Read plugin configuration"),
             ("/config", self.save_config, ["POST"], "Save plugin configuration"),
             ("/overview", self.overview, ["GET"], "Voice archive overview"),
@@ -191,6 +195,16 @@ class VoicePageManager:
                 ["GET", "POST"],
                 "Run or read an integrity check",
             ),
+            ("/search", self.search, ["GET"], "Search installed dialogue"),
+            (
+                "/library",
+                self.library,
+                ["GET", "POST"],
+                "Read or save playlists and pools",
+            ),
+            ("/duplicates", self.duplicates, ["GET"], "Find byte-identical recordings"),
+            ("/updates", self.updates, ["POST"], "Check or fill missing voice slots"),
+            ("/task/retry", self.retry_task, ["POST"], "Retry an interrupted download"),
             ("/bindings", self.bindings, ["GET"], "List custom voice bindings"),
             (
                 "/bindings/save",
@@ -997,6 +1011,42 @@ class VoicePageManager:
                 "recentAudit": self._read_audit(8),
             }
         )
+
+    async def appearance(self):
+        """Read or save the signed-in user's dashboard color preference.
+
+        Returns:
+            The effective mode, or an authentication, input or storage error.
+        """
+        if not request.username:
+            return error_response("请从已登录的管理面板打开。", status_code=403)
+        user = hashlib.sha256(request.username.encode("utf-8")).hexdigest()
+        path = self.page_dir / f"page-appearance-{user}.txt"
+        modes = ("auto", "light", "dark")
+        try:
+            if path.is_symlink():
+                raise OSError("Invalid preference path")
+            if request.method == "POST":
+                payload = await request.json(default={})
+                mode = payload.get("mode") if isinstance(payload, dict) else None
+                if mode not in modes:
+                    return error_response("外观模式无效。", status_code=400)
+                temp = path.with_suffix(f".{uuid4().hex}.tmp")
+                try:
+                    with temp.open("x", encoding="ascii") as handle:
+                        handle.write(mode)
+                    temp.replace(path)
+                finally:
+                    temp.unlink(missing_ok=True)
+            else:
+                try:
+                    with path.open("rb") as handle:
+                        mode = handle.read(6).decode("ascii", errors="replace")
+                except FileNotFoundError:
+                    mode = "auto"
+        except OSError:
+            return error_response("无法读取或保存外观偏好。", status_code=500)
+        return json_response({"mode": mode if mode in modes else "auto"})
 
     async def ui(self):
         return json_response({"style": self.page_style})
@@ -2143,6 +2193,7 @@ class VoicePageManager:
             item = finished.pop(0)
             self._tasks.pop(item["id"], None)
             self._task_handles.pop(item["id"], None)
+            self._task_runners.pop(item["id"], None)
 
     def _start_task(
         self,
@@ -2151,14 +2202,44 @@ class VoicePageManager:
         target: str,
         username: str,
         runner: Callable[[dict], Awaitable[dict]],
+        options: tuple = (),
     ) -> dict:
-        """runner 接收任务记录，可以写入 record["progress"] 与 record["message"]。"""
+        """Queue a bounded, deduplicated operation for the management page.
+
+        Args:
+            kind: Operation name.
+            target: Canonical archive or library identifier.
+            username: Initiator in the management page.
+            runner: Operation receiving the mutable progress record.
+            options: Parameters that distinguish concurrent requests.
+
+        Returns:
+            Initial public task state, or the existing identical task.
+
+        Raises:
+            ValueError: Too many operations are already pending.
+        """
+        if not hasattr(self, "_task_runners"):
+            self._task_runners = {}
+        active = [
+            t for t in self._tasks.values() if t["status"] in ("queued", "running")
+        ]
+        for task in active:
+            if (task["kind"], task["target"], self._task_runners[task["id"]][1]) == (
+                kind,
+                target,
+                options,
+            ):
+                return dict(task)
+        if len(active) >= 20:
+            raise ValueError("后台队列已满，请等待其他任务完成")
         task_id = uuid4().hex
         record = {
             "id": task_id,
             "kind": kind,
             "target": target,
             "status": "queued",
+            "retryable": False,
             "createdAt": self._utc_now(),
             "startedAt": None,
             "finishedAt": None,
@@ -2167,6 +2248,7 @@ class VoicePageManager:
             "result": None,
         }
         self._tasks[task_id] = record
+        self._task_runners[task_id] = (runner, options)
 
         async def wrapped() -> None:
             record["status"] = "running"
@@ -2176,7 +2258,7 @@ class VoicePageManager:
             try:
                 result = await runner(record)
                 record["result"] = result
-                record["status"] = "completed"
+                record["status"] = "partial" if result.get("failed") else "completed"
                 record["message"] = str(result.get("message", "已完成"))
             except asyncio.CancelledError:
                 record["status"] = "cancelled"
@@ -2188,6 +2270,9 @@ class VoicePageManager:
                 record["message"] = str(exc)
             finally:
                 record["finishedAt"] = self._utc_now()
+                record["retryable"] = (
+                    kind in ("fetch", "updates") and record["status"] != "completed"
+                )
                 await self._audit(
                     f"task_{record['status']}",
                     target,
@@ -2345,31 +2430,141 @@ class VoicePageManager:
 
             record["message"] = "正在读取 PRTS 语音记录"
 
+            stats = {}
             async with self._fetch_semaphore:
-                success, message = await self.voice_mgr.fetch_character_voices(
-                    character,
-                    include_skin,
-                    languages,
-                    progress=report,
-                )
+                generation = self.voice_mgr.scan_generation
+                try:
+                    success, message = await self.voice_mgr.fetch_character_voices(
+                        character,
+                        include_skin,
+                        languages,
+                        progress=report,
+                        stats=stats,
+                    )
+                except asyncio.CancelledError:
+                    if generation == self.voice_mgr.scan_generation:
+                        await asyncio.to_thread(
+                            self.voice_mgr.scan_voice_files,
+                            self.voice_mgr._base_character(character),
+                        )
+                    record["result"] = {"character": character, **stats}
+                    raise
+            if not success:
+                record["result"] = {"character": character, **stats}
+                raise RuntimeError(message)
+            return {"message": message, "character": character, **stats}
+
+        try:
+            record = self._start_task(
+                kind="fetch",
+                target=character,
+                username=username,
+                runner=runner,
+                options=(tuple(sorted(languages)), include_skin),
+            )
+        except ValueError as exc:
+            return error_response(str(exc), status_code=429)
+        return json_response(record, status_code=202)
+
+    async def retry_task(self):
+        payload = await request.json(default={})
+        task_id = str(payload.get("id", "")) if isinstance(payload, dict) else ""
+        old = self._tasks.get(task_id)
+        if not old or not old.get("retryable"):
+            return error_response("该任务不可重试", status_code=400)
+        runner, options = self._task_runners[task_id]
+        try:
+            record = self._start_task(
+                kind=old["kind"],
+                target=old["target"],
+                username=request.username or "dashboard",
+                runner=runner,
+                options=options,
+            )
+        except ValueError as exc:
+            return error_response(str(exc), status_code=429)
+        return json_response(record, status_code=202)
+
+    async def updates(self):
+        payload = await request.json(default={})
+        if (
+            not isinstance(payload, dict)
+            or not isinstance(payload.get("character", ""), str)
+            or type(payload.get("apply", False)) is not bool
+        ):
+            return error_response("请求格式无效", status_code=400)
+        character = payload.get("character", "").strip()
+        if character and not self.voice_mgr.validate_character(character):
+            return error_response("角色名称不合法", status_code=400)
+        apply = payload.get("apply", False)
+
+        async def runner(record: dict) -> dict:
+            def report(done, total, label):
+                record["progress"] = {"done": done, "total": total}
+                record["message"] = f"已处理 {label}"
 
             await self.scan_callback(False)
+            async with self._fetch_semaphore:
+                return await self.voice_mgr.incremental_update(character, apply, report)
 
-            if not success:
-                raise RuntimeError(message)
-
-            return {
-                "message": message,
-                "character": character,
-            }
-
-        record = self._start_task(
-            kind="fetch",
-            target=character,
-            username=username,
-            runner=runner,
-        )
+        try:
+            record = self._start_task(
+                kind="updates",
+                target=character or "全部",
+                username=request.username or "dashboard",
+                runner=runner,
+                options=(character, apply),
+            )
+        except ValueError as exc:
+            return error_response(str(exc), status_code=429)
         return json_response(record, status_code=202)
+
+    async def library(self):
+        library = self.voice_mgr.library
+        if request.method == "POST":
+            payload = await request.json(default={})
+            try:
+                async with self._mutation_lock:
+                    library.save(payload)
+                await self._audit(
+                    "library_save",
+                    "voice_library",
+                    details={k: len(v) for k, v in library.data.items()},
+                )
+            except ConfigConflict as exc:
+                return error_response(str(exc), status_code=409)
+            except ValueError as exc:
+                return error_response(str(exc), status_code=400)
+            except OSError:
+                return error_response("写入失败，原有数据已保留", status_code=500)
+        if library.read_error:
+            return error_response(
+                "无法读取 voice_library.json，请检查文件后重载", status_code=500
+            )
+        return json_response({"revision": library.revision, **library.data})
+
+    async def search(self):
+        try:
+            offset = max(0, int(request.query.get("offset", 0)))
+            limit = max(1, min(200, int(request.query.get("limit", 50))))
+        except (TypeError, ValueError):
+            return error_response("分页参数无效", status_code=400)
+        await self.scan_callback(False)
+        args = [
+            str(request.query.get(key, "")).strip()
+            for key in ("q", "character", "language", "voice")
+        ]
+        result = await asyncio.to_thread(
+            self.voice_mgr.library.search, *args, offset, limit
+        )
+        return json_response(result)
+
+    async def duplicates(self):
+        await self.scan_callback(False)
+        async with self._duplicate_lock:
+            return json_response(
+                await asyncio.to_thread(self.voice_mgr.library.duplicates)
+            )
 
     async def tasks(self):
         items = sorted(
@@ -2391,6 +2586,13 @@ class VoicePageManager:
         if handle.done() or record.get("status") not in {"queued", "running"}:
             return error_response("任务已经结束")
 
+        if record["status"] == "queued":
+            record.update(
+                status="cancelled",
+                message="已取消",
+                finishedAt=self._utc_now(),
+                retryable=record["kind"] in ("fetch", "updates"),
+            )
         handle.cancel()
         return json_response({"cancelled": True, "id": task_id})
 
@@ -2551,12 +2753,16 @@ class VoicePageManager:
                 ),
             }
 
-        record = self._start_task(
-            kind="integrity",
-            target="voice_library",
-            username=username,
-            runner=runner,
-        )
+        try:
+            record = self._start_task(
+                kind="integrity",
+                target="voice_library",
+                username=username,
+                runner=runner,
+                options=(quarantine,),
+            )
+        except ValueError as exc:
+            return error_response(str(exc), status_code=429)
         return json_response(record, status_code=202)
 
     async def bindings(self):
@@ -2571,11 +2777,15 @@ class VoicePageManager:
             character = str(info.get("character", ""))
             voice = str(info.get("voice", ""))
             language = info.get("lang")
-            path = (
-                self.voice_mgr.get_voice_path(character, voice, language)
-                if language in self.voice_mgr.LANGUAGE_MAP
-                else None
+            priority = (
+                self.config_store.current.language_priority
+                if hasattr(self, "config_store")
+                else []
             )
+            resolved_language = language or self.voice_mgr.choose_language(
+                character, priority, voice
+            )
+            path = self.voice_mgr.get_voice_path(character, voice, resolved_language)
             items.append(
                 {
                     "trigger": trigger,
@@ -2587,9 +2797,8 @@ class VoicePageManager:
                         if language
                         else "自动"
                     ),
-                    "available": bool(path)
-                    if language
-                    else bool(self.voice_mgr.get_available_voices(character)),
+                    "available": bool(path),
+                    "resolvedLanguage": resolved_language if path else None,
                 }
             )
 
@@ -2606,7 +2815,7 @@ class VoicePageManager:
         language_value = payload.get("language")
         language = (
             str(language_value).strip().lower()
-            if language_value not in {None, "", "auto"}
+            if language_value not in (None, "", "auto")
             else None
         )
 
@@ -2627,10 +2836,9 @@ class VoicePageManager:
             if language is not None:
                 if self.voice_mgr.get_voice_path(character, voice, language) is None:
                     raise ValueError("所选语言下没有该语音")
-            elif voice not in self.voice_mgr.get_available_voices(character):
+            elif self.voice_mgr.choose_language(character, [], voice) == "nodownload":
                 raise ValueError("当前档案没有该语音")
 
-            previous = self.custom_mappings.get(trigger)
             new_value = {
                 "character": character,
                 "voice": voice,
@@ -2638,6 +2846,11 @@ class VoicePageManager:
             }
 
             async with self._mutation_lock:
+                previous = self.custom_mappings.get(trigger)
+                if payload.get("createOnly") is True and (
+                    previous is not None or ("", trigger) in self.voice_mgr.library.pools
+                ):
+                    raise ValueError("触发词已存在，请改用其他名称或前往快捷绑定编辑")
                 self.custom_mappings[trigger] = new_value
 
                 if not self.save_custom_commands():
@@ -2850,25 +3063,7 @@ class VoicePageManager:
         parsed = self.voice_mgr._parse_character_reference(character)
         base = parsed[0]
         texts = await self.voice_mgr.get_voice_texts(base)
-        merged = {
-            voice: dict(lines) for voice, lines in (texts.get("") or {}).items()
-        }
-
-        if parsed[1]:
-            try:
-                _, _, skin_name, _ = self._skin_package(character)
-            except ValueError:
-                skin_name = None
-
-            for raw_name, voices in texts.items():
-                # PRTS 台词标签里是原始皮肤名，插件存的是清理过的名字，按同样规则比对。
-                if raw_name and skin_name and (
-                    self.voice_mgr._skin_name_from_label(f"({raw_name})", raw_name)
-                    == skin_name
-                ):
-                    for voice, lines in voices.items():
-                        merged.setdefault(voice, {}).update(lines)
-
+        merged = self.voice_mgr.library.lines(character, texts)
         return json_response({"character": character, "texts": merged})
 
     async def audit(self):
