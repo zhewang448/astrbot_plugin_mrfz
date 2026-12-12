@@ -103,6 +103,35 @@ class VoiceLibraryTests(unittest.IsolatedAsyncioTestCase):
             "texts": {},
         }
 
+    async def test_appearance_is_per_user_and_shared_by_both_styles(self):
+        routes = self.pm.context.register_web_api.call_args_list
+        self.assertIn(
+            (f"{page.PAGE_PREFIX}/appearance", ["GET", "POST"]),
+            [(call.args[0], call.args[2]) for call in routes],
+        )
+        request = SimpleNamespace(username=None, method="GET", json=AsyncMock())
+        with patch.object(page, "request", request):
+            self.assertEqual((await self.pm.appearance())["status_code"], 403)
+            request.username = "admin"
+            self.assertEqual(await self.pm.appearance(), {"mode": "auto"})
+            request.method = "POST"
+            request.username = None
+            self.assertEqual((await self.pm.appearance())["status_code"], 403)
+            request.json.assert_not_called()
+            request.username = "admin"
+            for mode in ("light", "auto", "dark"):
+                request.json.return_value = {"mode": mode}
+                self.assertEqual(await self.pm.appearance(), {"mode": mode})
+            for payload in ({"mode": "system"}, {"mode": []}, None, []):
+                request.json.return_value = payload
+                self.assertEqual((await self.pm.appearance())["status_code"], 400)
+            request.method = "GET"
+            self.pm.page_style = "classic"
+            self.assertEqual(await self.pm.appearance(), {"mode": "dark"})
+            request.username = "../other"
+            self.assertEqual(await self.pm.appearance(), {"mode": "auto"})
+            self.pm.apply_config.assert_not_called()
+
     async def test_legacy_migration_only_deduplicates_identical_recordings(self):
         legacy = self.operator / "skin" / "cn"
         modern = self.operator / "skin" / "Winter" / "cn"

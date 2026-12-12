@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import re
@@ -125,6 +126,7 @@ class VoicePageManager:
     def _register_routes(self) -> None:
         routes = [
             ("/ui", self.ui, ["GET"], "Voice page UI preferences"),
+            ("/appearance", self.appearance, ["GET", "POST"], "Dashboard appearance"),
             ("/config", self.read_config, ["GET"], "Read plugin configuration"),
             ("/config", self.save_config, ["POST"], "Save plugin configuration"),
             ("/overview", self.overview, ["GET"], "Voice archive overview"),
@@ -1009,6 +1011,42 @@ class VoicePageManager:
                 "recentAudit": self._read_audit(8),
             }
         )
+
+    async def appearance(self):
+        """Read or save the signed-in user's dashboard color preference.
+
+        Returns:
+            The effective mode, or an authentication, input or storage error.
+        """
+        if not request.username:
+            return error_response("请从已登录的管理面板打开。", status_code=403)
+        user = hashlib.sha256(request.username.encode("utf-8")).hexdigest()
+        path = self.page_dir / f"page-appearance-{user}.txt"
+        modes = ("auto", "light", "dark")
+        try:
+            if path.is_symlink():
+                raise OSError("Invalid preference path")
+            if request.method == "POST":
+                payload = await request.json(default={})
+                mode = payload.get("mode") if isinstance(payload, dict) else None
+                if mode not in modes:
+                    return error_response("外观模式无效。", status_code=400)
+                temp = path.with_suffix(f".{uuid4().hex}.tmp")
+                try:
+                    with temp.open("x", encoding="ascii") as handle:
+                        handle.write(mode)
+                    temp.replace(path)
+                finally:
+                    temp.unlink(missing_ok=True)
+            else:
+                try:
+                    with path.open("rb") as handle:
+                        mode = handle.read(6).decode("ascii", errors="replace")
+                except FileNotFoundError:
+                    mode = "auto"
+        except OSError:
+            return error_response("无法读取或保存外观偏好。", status_code=500)
+        return json_response({"mode": mode if mode in modes else "auto"})
 
     async def ui(self):
         return json_response({"style": self.page_style})

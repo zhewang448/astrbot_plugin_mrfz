@@ -88,6 +88,8 @@ def check_pages(output):
                 )
                 html = html.replace('<link rel="stylesheet" href="./style.css" />', "")
                 html = html.replace('<link rel="stylesheet" href="../settings.css" />', "")
+                html = html.replace('<script type="module" src="../theme.js"></script>', "")
+                html = html.replace('<link rel="stylesheet" href="../theme.css" />', "")
                 page.set_content(html)
                 page.add_style_tag(content=(frontend / "style.css").read_text(encoding="utf-8"))
                 page.add_style_tag(content=(frontend.parent / "settings.css").read_text(encoding="utf-8"))

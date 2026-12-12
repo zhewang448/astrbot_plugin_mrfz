@@ -1,4 +1,4 @@
-.settings-form { max-width: 800px; color: var(--ink, var(--text)); }
+.settings-form { max-width: 880px; margin-inline: auto; color: var(--ink, var(--text)); }
 .settings-form fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
 .settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .settings-heading h2 { font-size: 22px; margin: 0; }
@@ -10,7 +10,19 @@
 .settings-form [data-config-save]:not(:disabled):hover { filter: brightness(.95); background: var(--accent, var(--yellow)); }
 .settings-form [data-config-status] { min-height: 24px; margin: 12px 0; overflow-wrap: anywhere; }
 .settings-form [data-error="true"] { color: var(--damaged, var(--red)); }
-.settings-section { border-top: 1px solid var(--line); padding: 24px 0; }
+.settings-section {
+  border: 1px solid var(--line);
+  border-radius: var(--r-block, var(--radius));
+  padding: clamp(14px, 2vw, 22px);
+  margin-bottom: 16px;
+  background: var(--surface);
+  box-shadow: 0 1px 3px #10182b06;
+}
+.settings-form :is(button, select, textarea, input[type="number"]) { border-radius: var(--r-control, var(--radius)); }
+.settings-form [data-config-status]:empty { margin: 0; min-height: 18px; }
+.settings-form textarea::placeholder { color: var(--muted); }
+.settings-priority li:last-child { border-bottom: none; }
+.settings-form button:not(:disabled) { box-shadow: 0 1px 2px #10182b0c; }
 .settings-section h3 { font-size: 16px; margin: 0 0 16px; }
 .settings-toggle, .settings-style { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; }
 .settings-form input[type="checkbox"] { width: 18px; height: 18px; flex: 0 0 18px; accent-color: var(--accent, var(--cyan)); }

@@ -1,0 +1,114 @@
+#appearance {
+  --mode-ink: var(--ink, var(--text));
+  --mode-stroke: var(--stroke, var(--line));
+  --mode-panel: var(--sheet, var(--surface-solid, var(--surface)));
+  --mode-soft: var(--soft, var(--sunken, var(--surface-strong)));
+  display: flex;
+  flex: 0 0 36px;
+  align-items: center;
+  justify-content: center;
+  color: var(--mode-ink);
+  font:
+    500 14px/1.5 system-ui,
+    "Microsoft YaHei",
+    sans-serif;
+}
+#appearance button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font: inherit;
+  color: inherit;
+  min-height: 36px;
+  padding: 0;
+  cursor: pointer;
+  background: transparent;
+  border-radius: var(--radius, var(--btn, 8px));
+  border: 1px solid var(--mode-stroke);
+}
+#appearance #choose-mode {
+  width: 36px;
+  height: 36px;
+}
+#appearance [hidden] {
+  display: none !important;
+}
+#appearance #mode-menu,
+#appearance [role="status"] {
+  position: fixed;
+  z-index: 1500;
+  padding: 5px;
+  background: var(--mode-panel);
+  color: var(--mode-ink);
+  border: 1px solid var(--mode-stroke);
+  border-radius: var(--radius, 10px);
+  box-shadow:
+    0 12px 36px #08142526,
+    0 2px 4px #0814250d;
+  min-width: 162px;
+}
+#appearance [role="status"] {
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 16px;
+  white-space: nowrap;
+}
+#appearance svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  animation: none;
+  transform: none;
+}
+#appearance #mode-menu button {
+  border: 0;
+  width: 100%;
+  padding: 0 10px;
+  justify-content: flex-start;
+  min-height: 39px;
+}
+#appearance #mode-menu button svg:last-child {
+  margin-left: auto;
+  opacity: 0;
+  width: 16px;
+}
+#appearance #mode-menu button[aria-pressed="true"] svg:last-child {
+  opacity: 1;
+}
+#appearance button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--mode-soft);
+}
+#appearance button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #appearance #mode-menu {
+    animation: openModes 0.18s ease-out;
+    transform-origin: top right;
+  }
+  @keyframes openModes {
+    from {
+      opacity: 0.5;
+      transform: translateY(-3px) scale(0.97);
+    }
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  ::view-transition-new(root) {
+    animation: changeAppearance 0.46s cubic-bezier(0.25, 0.72, 0.25, 1) both;
+  }
+  @keyframes changeAppearance {
+    from {
+      clip-path: circle(0 at var(--mode-origin));
+    }
+    to {
+      clip-path: circle(148% at var(--mode-origin));
+    }
+  }
+}

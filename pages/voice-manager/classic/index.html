@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="./style.css" />
     <link rel="stylesheet" href="../settings.css" />
     <link rel="stylesheet" href="../library.css" />
+    <link rel="stylesheet" href="../theme.css" />
   </head>
   <body>
     <div class="noise" aria-hidden="true"></div>
@@ -21,21 +22,21 @@
         </button>
         <div class="brand">
           <div class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 52 52" role="img">
-              <path d="M8 9h27l9 9v25H8z" />
-              <path d="M15 18h19M15 26h22M15 34h15" />
-              <path d="M35 9v10h9" />
+            <svg viewBox="0 0 40 40">
+              <path d="M4 33 20 5l16 28z" />
+              <path d="M12 26v2m4-7v7m4-14v14m4-10v10m4-4v4" />
             </svg>
           </div>
           <div>
-            <p class="eyebrow">RHODES ISLAND / VOICE OPS</p>
             <h1>语音档案控制台</h1>
+            <p class="eyebrow">RHODES ISLAND / VOICE OPS</p>
           </div>
         </div>
         <div class="topbar-meta">
           <span class="live-dot"></span>
           <span id="connection-label">正在连接 AstrBot</span>
           <span class="version-chip">—</span>
+          <div id="appearance"></div>
         </div>
       </header>
 
@@ -43,35 +44,46 @@
         <div class="sidebar-label">CONTROL MODULES</div>
         <nav aria-label="管理模块">
           <button class="nav-item is-active" data-view="overview">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v8H3zM14 3h7v4h-7zM14 11h7v10h-7zM3 15h7v6H3z"/></svg>
             <span class="nav-code">01</span>
             <span><b>总览</b><small>System Overview</small></span>
           </button>
           <button class="nav-item" data-view="archives">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h6l2 2h10v13H3zM7 13h10M7 16h6"/></svg>
             <span class="nav-code">02</span>
             <span><b>语音档案</b><small>Voice Archives</small></span>
           </button>
           <button class="nav-item" data-view="tasks">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
             <span class="nav-code">03</span>
             <span><b>下载任务</b><small>PRTS Tasks</small></span>
           </button>
           <button class="nav-item" data-view="integrity">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8.5 12l2.5 2.5 5-5"/></svg>
             <span class="nav-code">04</span>
             <span><b>完整性</b><small>Integrity Check</small></span>
           </button>
           <button class="nav-item" data-view="bindings">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 8l3-3a5 5 0 0 1 7 7l-3 3M15 16l-3 3a5 5 0 0 1-7-7l3-3M8 16l8-8"/></svg>
             <span class="nav-code">05</span>
             <span><b>快捷绑定</b><small>Quick Bindings</small></span>
           </button>
           <button class="nav-item" data-view="aliases">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h10l8 8-8 8-10-10zM8 9a1 1 0 1 0 0 .1z"/></svg>
             <span class="nav-code">06</span>
             <span><b>干员别称</b><small>Operator Aliases</small></span>
           </button>
           <button class="nav-item" data-view="recovery">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 1 7M3 5v5h5M12 7v6l3 2"/></svg>
             <span class="nav-code">07</span>
             <span><b>恢复与审计</b><small>Recovery & Audit</small></span>
           </button>
-          <button class="nav-item" data-view="library"><span class="nav-code">08</span><span><b>语音库</b><small>Library</small></span></button>
-          <button class="nav-item" data-view="settings"><span class="nav-code">09</span><span><b>插件设置</b><small>Settings</small></span></button>
+          <button class="nav-item" data-view="library">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10v4m4.5-8v12M12 3v18m4.5-14v10M21 9v6"/></svg>
+            <span class="nav-code">08</span><span><b>语音库</b><small>Library</small></span></button>
+          <button class="nav-item" data-view="settings">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h11m4 0h3M3 18h4m4 0h10M7 4h4v4H7zM14 10h4v4h-4zM7 16h4v4H7z"/></svg>
+            <span class="nav-code">09</span><span><b>插件设置</b><small>Settings</small></span></button>
         </nav>
         <div class="sidebar-status">
           <span>INDEX STATUS</span>
@@ -89,10 +101,10 @@
             <div>
               <p class="eyebrow">OPERATIONAL SUMMARY / 01</p>
               <h2>系统总览</h2>
-              <p>本地语音档案、运行任务与存储状态的一站式视图。</p>
+              <p>查看本地语音档案、下载进度与存储分布。</p>
             </div>
             <button class="button button-primary" id="overview-rescan">
-              <span>重新扫描索引</span>
+              <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v5h5M21 20v-5h-5M3 9a9.5 9.5 0 0 1 17 0M21 15a9.5 9.5 0 0 1-17 0"/></svg><span>重新扫描索引</span>
             </button>
           </div>
 
@@ -122,10 +134,10 @@
                 <div><span>QUICK ACTIONS</span><h3>快速操作</h3></div>
               </div>
               <div class="quick-grid">
-                <button data-jump="archives"><b>浏览档案</b><span>筛选与试听 38 类语音</span></button>
-                <button data-jump="tasks"><b>获取角色</b><span>创建 PRTS 后台任务</span></button>
-                <button data-jump="integrity"><b>完整性检查</b><span>定位损坏与异常文件</span></button>
-                <button data-jump="recovery"><b>打开回收站</b><span>恢复最近删除的内容</span></button>
+                <button data-jump="archives"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h6l2 2h10v13H3zM7 13h10M7 16h6"/></svg><b>浏览档案</b><span>筛选与试听 38 类语音</span></button>
+                <button data-jump="tasks"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><b>获取角色</b><span>创建 PRTS 后台任务</span></button>
+                <button data-jump="integrity"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8.5 12l2.5 2.5 5-5"/></svg><b>完整性检查</b><span>定位损坏与异常文件</span></button>
+                <button data-jump="recovery"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 1 7M3 5v5h5M12 7v6l3 2"/></svg><b>打开回收站</b><span>恢复最近删除的内容</span></button>
               </div>
             </article>
 
@@ -167,7 +179,7 @@
 
           <div class="archive-grid" id="archive-grid"></div>
           <div class="empty-state is-hidden" id="archive-empty">
-            <div class="empty-glyph">Ø</div>
+            <div class="empty-glyph"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h6l2 2h10v13H3zM7 13h10M7 16h6"/></svg></div>
             <h3>没有匹配的语音档案</h3>
             <p>调整筛选条件，或前往下载任务获取新的角色语音。</p>
           </div>
@@ -282,7 +294,7 @@
               </table>
             </div>
             <div class="empty-state is-hidden" id="binding-empty">
-              <div class="empty-glyph">⌁</div>
+              <div class="empty-glyph"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 8l3-3a5 5 0 0 1 7 7l-3 3M15 16l-3 3a5 5 0 0 1-7-7l3-3M8 16l8-8"/></svg></div>
               <h3>还没有快捷绑定</h3>
               <p>创建后，用户发送触发词即可播放对应语音。</p>
             </div>
@@ -306,7 +318,7 @@
               </table>
             </div>
             <div class="empty-state is-hidden" id="alias-empty">
-              <div class="empty-glyph">⌁</div>
+              <div class="empty-glyph"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h10l8 8-8 8-10-10zM8 9a1 1 0 1 0 0 .1z"/></svg></div>
               <h3>还没有干员别称</h3>
               <p>新建后可在聊天中直接用别称查询、下载或绑定语音。</p>
             </div>
@@ -330,7 +342,7 @@
               </div>
               <div class="trash-list" id="trash-list"></div>
               <div class="empty-state compact is-hidden" id="trash-empty">
-                <div class="empty-glyph">✓</div><h3>回收站为空</h3>
+                <div class="empty-glyph"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 1 7M3 5v5h5M12 7v6l3 2"/></svg></div><h3>回收站为空</h3>
               </div>
             </article>
             <article class="panel">
@@ -408,6 +420,7 @@
     <script src="../common.js"></script>
     <script src="../settings.js"></script>
     <script src="../library.js"></script>
+    <script type="module" src="../theme.js"></script>
     <script type="module" src="./app.js"></script>
   </body>
 </html>

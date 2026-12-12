@@ -1,18 +1,18 @@
 :root {
   color-scheme: light;
-  --bg: #f6f7f9;
+  --bg: #f8f9fb;
   --surface: #ffffff;
-  --sunken: #eef0f3;
-  --ink: #1d232b;
-  --ink-2: #4a5361;
-  --muted: #6b7482;
-  --line: #dde1e6;
-  --line-strong: #c5cbd3;
-  --accent: #2f55d4;
+  --sunken: #eff1f5;
+  --ink: #191b23;
+  --ink-2: #414555;
+  --muted: #616675;
+  --line: #e0e3e9;
+  --line-strong: #cdd1db;
+  --accent: #3757c9;
   --accent-ink: #ffffff;
-  --accent-soft: #e8edfc;
-  --own: #2f855a;
-  --fallback: #b7791f;
+  --accent-soft: #edf1ff;
+  --own: #217648;
+  --fallback: #955b12;
   --missing: #9aa3ae;
   --damaged: #c53030;
   --danger-soft: #fbeaea;
@@ -20,9 +20,9 @@
   --ok-soft: #e4f3ea;
   --shadow: 0 12px 32px rgba(24, 32, 44, 0.14);
 
-  --r-control: 6px;
+  --r-control: 7px;
   --r-block: 10px;
-  --page-x: clamp(16px, 3vw, 32px);
+  --page-x: clamp(16px, 3vw, 44px);
 
   font-family:
     "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC",
@@ -35,17 +35,17 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #15181d;
-  --surface: #1c2027;
-  --sunken: #23282f;
-  --ink: #e7eaee;
+  --bg: #101115;
+  --surface: #191a20;
+  --sunken: #23252d;
+  --ink: #f0f1f5;
   --ink-2: #c0c6cf;
-  --muted: #98a1ae;
-  --line: #2c323b;
-  --line-strong: #3b424d;
-  --accent: #86a1ff;
+  --muted: #a1a6b4;
+  --line: #30323c;
+  --line-strong: #444754;
+  --accent: #9aadff;
   --accent-ink: #10162a;
-  --accent-soft: #252e4a;
+  --accent-soft: #282e4a;
   --own: #5fbf8a;
   --fallback: #e0a84a;
   --missing: #6b7380;
@@ -335,7 +335,7 @@ select.field {
 /* ---------- 页头 ---------- */
 
 .masthead {
-  padding: 22px var(--page-x) 0;
+  padding: 20px var(--page-x) 0;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
@@ -349,9 +349,11 @@ select.field {
 }
 
 .masthead h1 {
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  font-size: 21px;
+  font-weight: 650;
 }
 
 .masthead-tools {
@@ -391,8 +393,8 @@ select.field {
 .summary {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 28px;
-  margin-top: 10px;
+  gap: 8px 20px;
+  margin-top: 18px;
 }
 
 .summary div {
@@ -424,7 +426,8 @@ select.field {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 10px 12px 12px;
+  padding: 11px 12px 13px;
+  border-radius: 7px 7px 0 0;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -435,10 +438,11 @@ select.field {
 
 .tab:hover {
   color: var(--ink);
+  background: var(--bg);
 }
 
 .tab[aria-selected="true"] {
-  color: var(--ink);
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -447,7 +451,7 @@ select.field {
   position: absolute;
   left: 12px;
   right: 12px;
-  bottom: -1px;
+  bottom: 0;
   height: 2px;
   border-radius: 2px;
   background: var(--accent);
@@ -474,7 +478,7 @@ select.field {
 /* ---------- 页面主体 ---------- */
 
 .page {
-  padding: 20px var(--page-x) 48px;
+  padding: 24px var(--page-x) 48px;
 }
 
 .block {
@@ -538,9 +542,10 @@ select.field {
   margin-bottom: 16px;
 }
 
-.filters .search {
-  flex: 1 1 240px;
-  max-width: 360px;
+.filters .search-box {
+  position: relative;
+  flex: 1 1 250px;
+  max-width: 430px;
 }
 
 .filters select.field {
@@ -558,7 +563,7 @@ select.field {
 .catalog {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 10px;
+  gap: 14px;
 }
 
 /* 每张卡固定三段：名称、语言、皮肤。同一行的卡片等高，皮肤段贴底，
@@ -566,16 +571,17 @@ select.field {
 .entry {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
+  gap: 13px;
+  padding: 16px;
   border: 1px solid var(--line);
   border-radius: var(--r-block);
   background: var(--surface);
-  transition: border-color 120ms;
+  transition: border-color 120ms, box-shadow 120ms;
 }
 
 .entry:hover {
-  border-color: var(--line-strong);
+  border-color: color-mix(in srgb,var(--accent) 35%,var(--line));
+  box-shadow: 0 5px 14px #10182b0c;
 }
 
 .entry-main {
@@ -1576,6 +1582,128 @@ td.path {
 
 /* ---------- 响应式 ---------- */
 
+.ui-icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.voice-mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: inset 0 1px 1px #fff3, 0 2px 4px #141b2f14;
+}
+
+.voice-mark svg { width: 24px; height: 24px; stroke-width: 2; }
+#appearance { flex: none; width: 36px; height: 36px; }
+#rescan { min-height: 36px; font-size: 13px; }
+.conn[data-state="ok"]::before { box-shadow: 0 0 0 3px var(--ok-soft); }
+.masthead-row, .summary, .tabs { max-width: 1450px; margin-inline: auto; }
+.page { max-width: calc(1450px + var(--page-x) * 2); margin-inline: auto; }
+
+.summary div + div {
+  padding-left: 20px;
+  border-left: 1px solid var(--line);
+}
+
+.summary dd[data-stat="languages"] {
+  font-size: 13px;
+  color: var(--ink-2);
+  font-weight: 500;
+  word-spacing: .2em;
+}
+
+.block, .entry { box-shadow: 0 1px 3px #10182b06, 0 1px 1px #10182b03; }
+.btn:not(.btn-quiet) { box-shadow: 0 1px 2px #10182b0d, inset 0 1px #ffffff12; }
+.search-box .ui-icon {
+  position: absolute;
+  color: var(--muted);
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.search-box input.search { padding-left: 36px; }
+.search-box input::placeholder { color: var(--muted); }
+.entry-langs { gap: 5px; }
+.entry-langs > span:not(.is-none) {
+  padding: 1px 7px;
+  border-radius: 5px;
+  color: var(--ink-2);
+  background: var(--sunken);
+}
+.entry-main::after {
+  content: "";
+  margin-left: auto;
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-right: 1.5px solid var(--muted);
+  border-top: 1.5px solid var(--muted);
+  transform: rotate(45deg);
+}
+#archive-empty {
+  justify-items: center;
+  align-content: center;
+  text-align: center;
+  gap: 18px;
+  min-height: clamp(300px, 50vh, 580px);
+  padding-inline: 24px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: var(--r-block);
+}
+.empty-art { width: 185px; stroke: var(--line-strong); stroke-width: 1.3; }
+.art-guide { stroke-dasharray: 3 3; }
+.art-sheet { fill: var(--sunken); }
+.art-cover { fill: var(--accent-soft); stroke: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.art-sound { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
+#archive-empty-text { color: var(--ink-2); line-height: 1.8; }
+#archive-empty .btn { min-height: 38px; }
+
+@media (max-width: 925px) {
+  .summary { gap: 6px 16px; }
+  .summary div + div { padding-left: 0; border: none; }
+  .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding-bottom: 10px; }
+  .tab { justify-content: center; padding: 9px 4px; border-radius: 6px; }
+  .tab[aria-selected="true"] { background: var(--accent-soft); }
+  .tab[aria-selected="true"]::after { display: none; }
+}
+@media (max-width: 620px) {
+  .masthead h1 { font-size: 18px; gap: 8px; }
+  .masthead-row { gap: 4px; }
+  .masthead-tools { gap: 7px; }
+  .voice-mark { width: 30px; height: 30px; border-radius: 8px; }
+  .voice-mark svg { width: 20px; height: 20px; }
+  #rescan { padding: 0 9px; }
+  .conn { font-size: 12px; }
+  .tab { font-size: 12px; gap: 4px; }
+  .summary { margin-top: 12px; }
+  .summary div { gap: 5px; }
+  .summary dt, .summary dd[data-stat="languages"] { font-size: 12px; }
+  .page { padding-top: 16px; }
+  .block { padding: 16px; }
+  .filters .search-box { flex-basis: 100%; max-width: none; }
+  .filters select.field { min-width: 0; flex: 1; }
+}
+@media (max-width: 530px) {
+  .tab { flex-direction: column; padding: 7px 0; font-size: clamp(11px, 3vw, 12px); }
+  .tab .badge { position: absolute; top: 2px; right: calc(50% - 29px); font-size: 11px; line-height: 15px; }
+}
+@media (max-width: 390px) {
+  .conn[data-state="ok"] { font-size: 0; gap: 0; margin-right: 5px; }
+  .masthead-tools { margin-left: auto; }
+}
 @media (max-width: 860px) {
   .split,
   .split-even {
@@ -1597,7 +1725,7 @@ td.path {
     gap: 4px 18px;
   }
 
-  .filters .search {
+  .filters .search-box {
     max-width: none;
   }
 

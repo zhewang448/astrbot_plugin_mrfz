@@ -14,6 +14,21 @@ window.VoiceLibrary = function ({
     formatBytes,
   } = window.VoiceCommon;
   const $ = (s) => root.querySelector(s);
+  const paths = {
+    play: "M8 5l12 7-12 7Z",
+    pause: "M8 5v14M16 5v14",
+    stop: "M6 6l12 12M18 6 6 18",
+    add: "M5 12h14M12 5v14",
+    compare: "M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4",
+    all: "M3 5h18M3 11h9m-9 6h7m6-5 6 4-6 4z",
+    search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0zm-2 5 6 6",
+    sound: "M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8m3-11q7 7 0 14",
+    mute: "M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6",
+  };
+  const svg = (key) =>
+    '<svg class="vl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="' +
+    paths[key] +
+    '"/></svg>';
   const btn = (a, label, id = "", primary = false) =>
     '<button type="button" class="' +
     (primary ? "vl-accent" : "") +
@@ -22,6 +37,7 @@ window.VoiceLibrary = function ({
     '" data-index="' +
     id +
     '">' +
+    (["add", "all", "compare"].includes(a) ? svg(a) : "") +
     label +
     "</button>";
   const title = (x) =>
@@ -43,10 +59,17 @@ window.VoiceLibrary = function ({
   root.innerHTML = `
  <div class="vl">
  <div class="vl-head"><h2>语音库</h2><div class="vl-tabs">${["台词检索", "收藏与快捷池", "资源检查"].map((label, i) => btn("tab", label, i)).join("")}</div></div>
- <div class="vl-player" hidden><div class="vl-track"><b data-playing></b><span data-position></span></div>
- <canvas height="64" width="960" aria-hidden="true"></canvas><audio controls preload="metadata"></audio>${btn("stop", "停止")}</div>
+ <div class="vl-player" hidden>
+   <audio preload="metadata"></audio>
+   <button data-vl="toggle" aria-label="播放" disabled>${svg("play")}</button>
+   <div class="vl-track"><b data-playing></b><span data-position></span></div>
+   <div class="vl-wave"><canvas height="96" width="1440" aria-hidden="true"></canvas><input type="range" aria-label="播放进度" min="0" value="0" max="1000" data-seek disabled></div>
+   <time data-elapsed>0:00 / 0:00</time>
+   <div class="vl-volume"><button data-vl="mute" aria-label="静音">${svg("sound")}</button><input type="range" aria-label="音量" min="0" max="1" step="0.01" value="1" data-volume></div>
+   <button data-vl="stop" aria-label="停止并关闭">${svg("stop")}</button>
+ </div>
  <div data-pane>
- <form class="vl-search"><input type="search" name="q" placeholder="搜索台词、干员或语音标题" aria-label="搜索台词、干员或语音标题"><select aria-label="筛选语言" name="language"><option value="">全部语言</option>${LANGUAGES.map((x) => '<option value="' + h(x.code) + '">' + h(x.name) + "</option>").join("")}</select><button class="vl-accent">搜索</button></form>
+ <form class="vl-search"><label class="vl-field">${svg("search")}<input type="search" name="q" placeholder="搜索台词、干员或语音标题" aria-label="搜索台词、干员或语音标题"></label><select aria-label="筛选语言" name="language"><option value="">全部语言</option>${LANGUAGES.map((x) => '<option value="' + h(x.code) + '">' + h(x.name) + "</option>").join("")}</select><button class="vl-accent">搜索</button></form>
  <div class="vl-bar" data-count role="status"></div><div data-matches></div>
  <div class="vl-actions" data-pages></div>
  </div>
@@ -93,6 +116,14 @@ window.VoiceLibrary = function ({
   dialog.oncancel = (e) => {
     if (busy) e.preventDefault();
   };
+  const seek = $("[data-seek]"),
+    toggle = $('[data-vl="toggle"]'),
+    volume = $("[data-volume]");
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const clock = (t) =>
+    Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0");
+  let animation = 0,
+    current = null;
   const stop = () => {
     playing++;
     audio.onended = null;
@@ -105,16 +136,77 @@ window.VoiceLibrary = function ({
     }
     $(".vl-player").hidden = true;
     peaks = [];
-    ctx.clearRect(0, 0, 960, 64);
-  };
-  audio.ontimeupdate = () => {
-    const position = audio.currentTime / (audio.duration || 1);
-    ctx.clearRect(0, 0, 960, 64);
-    peaks.forEach((amp, i) => {
-      const size = Math.max(2, amp * 62);
-      ctx.fillStyle = i / peaks.length < position ? "#64e4cf" : "#758894";
-      ctx.fillRect(i * 6, 32 - size / 2, 4, size);
+    current = null;
+    toggle.disabled = seek.disabled = true;
+    seek.value = "0";
+    $("[data-elapsed]").textContent = "0:00 / 0:00";
+    cancelAnimationFrame(animation);
+    root.querySelectorAll("[data-playing-row]").forEach((row) => {
+      row.removeAttribute("data-playing-row");
+      const button = row.querySelector(".vl-audition");
+      button.innerHTML = svg("play");
+      button.setAttribute("aria-label", button.title);
     });
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  };
+  function draw() {
+    const length = Number.isFinite(audio.duration) ? audio.duration : 0;
+    const ratio = length ? audio.currentTime / length : 0;
+    seek.disabled = !length;
+    seek.value = String(Math.round(1000 * ratio));
+    const stamp = clock(audio.currentTime) + " / " + clock(length);
+    if ($("[data-elapsed]").textContent !== stamp) {
+      $("[data-elapsed]").textContent = stamp;
+      seek.setAttribute("aria-valuetext", stamp);
+    }
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const fill = getComputedStyle(canvas).color;
+    peaks.forEach((amp, i) => {
+      const size = Math.max(4, amp * 92);
+      ctx.fillStyle = i / peaks.length < ratio ? fill : "#758294";
+      ctx.fillRect(i * 8, 48 - size / 2, 5, size);
+    });
+    if (peaks.length) {
+      ctx.fillStyle = fill;
+      ctx.fillRect(Math.round(ratio * 1437), 0, 3, 96);
+    }
+    cancelAnimationFrame(animation);
+    if (
+      !audio.paused &&
+      !audio.ended &&
+      !reduceMotion.matches
+    )
+      animation = requestAnimationFrame(draw);
+  }
+  audio.ontimeupdate = audio.onloadedmetadata = draw;
+  audio.onplay = audio.onpause = () => {
+    toggle.innerHTML = svg(audio.paused ? "play" : "pause");
+    toggle.setAttribute("aria-label", audio.paused ? "播放" : "暂停");
+    const rowButton = $("[data-playing-row] .vl-audition");
+    if (rowButton) {
+      rowButton.innerHTML = toggle.innerHTML;
+      rowButton.setAttribute(
+        "aria-label",
+        audio.paused ? rowButton.title : "暂停 " + title(current),
+      );
+    }
+    $(".vl-player").classList.toggle("is-playing", !audio.paused);
+    draw();
+  };
+  seek.oninput = () => {
+    if (Number.isFinite(audio.duration))
+      audio.currentTime = (Number(seek.value) / 1000) * audio.duration;
+  };
+  volume.oninput = () => {
+    audio.volume = Number(volume.value);
+    audio.muted = false;
+  };
+  audio.onvolumechange = () => {
+    const silent = audio.muted || !audio.volume;
+    const mute = $('[data-vl="mute"]');
+    mute.innerHTML = svg(silent ? "mute" : "sound");
+    mute.setAttribute("aria-label", silent ? "取消静音" : "静音");
+    volume.value = audio.muted ? 0 : audio.volume;
   };
   async function play(list, index = 0) {
     stopAudio();
@@ -122,6 +214,13 @@ window.VoiceLibrary = function ({
     const token = playing;
     if (index >= list.length) return;
     let x = list[index];
+    current = x;
+    const active = items.indexOf(x);
+    if (active >= 0)
+      $("[data-matches]").children[active]?.setAttribute(
+        "data-playing-row",
+        "",
+      );
     $(".vl-player").hidden = false;
     $("[data-playing]").textContent = title(x);
     $("[data-position]").textContent = index + 1 + " / " + list.length;
@@ -154,6 +253,7 @@ window.VoiceLibrary = function ({
       audio.onended = () => {
         if (token === playing && index + 1 < list.length) play(list, index + 1);
       };
+      toggle.disabled = false;
       await audio.play();
       if (token !== playing || !window.OfflineAudioContext) return;
       const pcm = (
@@ -162,16 +262,19 @@ window.VoiceLibrary = function ({
         )
       ).getChannelData(0);
       if (token !== playing) return;
-      peaks = Array(160).fill(0);
+      peaks = Array(180).fill(0);
       for (let i = 0; i < pcm.length; i++) {
-        const k = Math.floor((i * 160) / pcm.length);
+        const k = Math.floor((i * 180) / pcm.length);
         peaks[k] = Math.max(peaks[k], Math.abs(pcm[i]));
       }
       const max = Math.max(...peaks, 0.01);
       peaks = peaks.map((v) => Math.sqrt(v / max));
-      audio.ontimeupdate();
+      draw();
     } catch (e) {
-      if (token === playing && audio.paused) fail(e);
+      if (token === playing && audio.paused) {
+        if (!audio.hasAttribute("src")) stop();
+        fail(e);
+      }
     }
   }
   function tab(index) {
@@ -215,7 +318,13 @@ window.VoiceLibrary = function ({
         items
           .map(
             (x, i) =>
-              `<article style="--i:${Math.min(i, 8)}"><div><b>${h(x.character)}</b> <span>${h(x.voice)} · ${h(languageName(x.language))}</span><p>${h(x.text || "暂无台词文本")}</p></div><div class="vl-actions">${btn("play", "试听", i)}${params.voice ? "" : btn("compare", "多语对比", i)}${btn("add", "＋ 添加", i)}</div></article>`,
+              `<article class="vl-match" style="--i:${Math.min(i, 8)}">
+                <button class="vl-audition" aria-label="试听 ${h(title(x))}" title="试听 ${h(title(x))}" data-vl="play" data-index="${i}">${svg("play")}</button>
+                <div class="vl-credit"><b>${h(x.character)}</b><span>${h(x.voice)}</span></div>
+                <span class="vl-locale">${h(languageName(x.language))}</span>
+                <p>${h(x.text || "暂无台词文本")}</p>
+                <div class="vl-actions">${params.voice ? "" : btn("compare", "多语对比", i)}${btn("add", "添加", i)}</div>
+              </article>`,
           )
           .join("") ||
         "<p>没有找到本地录音。可调整关键词，或前往任务页下载。</p>";
@@ -243,7 +352,7 @@ window.VoiceLibrary = function ({
      <div class="vl-actions">${l.items.length ? btn("queue", "顺序播放", id) + btn("shuffle", "随机播放", id) : ""}${btn("edit", "编辑", id)}${btn("delete", "删除", id)}</div>
      ${l.items.map((x, j) => "<article><div>" + h(title(x)) + (l.mode ? "　权重 " + x.weight : "") + '</div><div class="vl-actions">' + btn("listen", "试听", id + "-" + j) + btn("remove", "移除", id + "-" + j) + "</div></article>").join("")}</details>`;
             })
-            .join("") || "<p>在台词检索结果中点击「＋ 添加」即可创建。</p>") +
+            .join("") || "<p>在台词检索结果中点击「添加」即可创建。</p>") +
           "</section>",
       )
       .join("");
@@ -285,7 +394,7 @@ window.VoiceLibrary = function ({
   root.addEventListener("click", async (e) => {
     const b = e.target.closest("[data-vl]");
     if (!b || busy) return;
-    const { vl: a, index: id } = b.dataset;
+    const { vl: a, index: id = "" } = b.dataset;
     if (
       !lib &&
       [
@@ -307,7 +416,19 @@ window.VoiceLibrary = function ({
       if (a === "tab") tab(Number(id));
       if (a === "stop") stop();
       if (a === "close") dialog.close();
-      if (a === "play") play([x]);
+      if (
+        a === "toggle" ||
+        (a === "play" && x === current && !toggle.disabled)
+      ) {
+        if (audio.paused) await audio.play();
+        else audio.pause();
+      } else if (a === "play") play([x]);
+      if (a === "mute") {
+        if (!audio.volume) {
+          audio.volume = 1;
+          audio.muted = false;
+        } else audio.muted = !audio.muted;
+      }
       if (a === "all") play(items);
       if (a === "listen") play([list.items[j]]);
       if (a === "queue" || a === "shuffle") {
