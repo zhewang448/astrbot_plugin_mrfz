@@ -5,6 +5,8 @@
 这是一个通过 PRTS Wiki 获取明日方舟干员基础与皮肤语音的 AstrBot 插件，支持中文（普通话/方言）、日语、英语、韩语、意大利语、俄语、德语、西班牙语和法语；实际可用语音以 PRTS 登记的资源为准。
 内置了 PRTS 终端风格的图片渲染引擎，支持模糊匹配和自定义语音绑定。
 
+[下载 v4.0.0 安装包](https://github.com/zhewang448/astrbot_plugin_mrfz/releases/download/v4.0.0/astrbot_plugin_mrfz-v4.0.0.zip) · [SHA-256 校验文件](https://github.com/zhewang448/astrbot_plugin_mrfz/releases/download/v4.0.0/astrbot_plugin_mrfz-v4.0.0.zip.sha256) · [版本说明](https://github.com/zhewang448/astrbot_plugin_mrfz/releases/tag/v4.0.0)
+
 ## 访问统计
 
 <div align="center">
@@ -21,6 +23,39 @@
 - **自动资源管理**：通过 PRTS Wiki API 自动下载语音与干员头像；名称写错时给出相近干员名，PRTS 收录的别称会自动识别。
 - **安全缓存**：校验 WAV 结构并隔离损坏语音；覆盖前备份，失败保留恢复材料；列表与帮助图片固定覆盖缓存文件。
 - **Pages 管理端**：在 AstrBot WebUI 中试听、导入、导出、检查、回收和恢复语音文件。
+
+## 安装与首次试听
+
+支持 AstrBot 4.26 至 4.x。可从插件市场安装或在 WebUI 导入正式安装包。**从 3.x 升级前**，请备份配置和 `data/plugin_data/astrbot_plugin_mrfz/`。保留已有录音、别称和绑定，首次迁移期间避免反复重载。
+
+1. 发送 `/mrfz_list` 查看本地干员。若没有阿米娅的录音，管理员可发送 `/mrfz_fetch 阿米娅`，等待下载完成。
+2. 发送 `/方舟台词搜索 阿米娅 问候`，有结果后在同一会话内发送 `/播放台词 1`。结果保留 10 分钟。
+3. 打开控制台的「语音库」，选择同一句台词对比已下载的语言。正文搜索依赖本地台词缓存，未命中时可先按标题查找。
+
+迁移到另一台机器时请连同 WAV 一起备份。收藏夹导出文件只记录录音引用。
+
+## 管理页面外观
+
+在页面右上角点击外观图标，选择「自动」「浅色」或「深色」。自动模式优先跟随 AstrBot，无法取得面板配色时跟随设备设置。偏好按登录账号保存在插件数据目录。
+
+新版和经典版共享外观偏好，默认跟随 AstrBot。语音库的波形支持点击、拖动和方向键定位，也可以暂停或静音。音量仅影响网页试听。
+
+<details>
+<summary>查看管理页截图（示例数据）</summary>
+
+**新版深色语音库**
+
+![新版深色语音库](https://raw.githubusercontent.com/zhewang448/astrbot_plugin_mrfz/v4.0.0/.github/screenshots/modern-1440-library-dark.png)
+
+**新版浅色语音库**
+
+![新版浅色语音库](https://raw.githubusercontent.com/zhewang448/astrbot_plugin_mrfz/v4.0.0/.github/screenshots/modern-1440-library-light.png)
+
+**经典版深色语音库**
+
+![经典版深色语音库](https://raw.githubusercontent.com/zhewang448/astrbot_plugin_mrfz/v4.0.0/.github/screenshots/classic-1440-library-dark.png)
+
+</details>
 
 ## 🖥️ 语音档案控制台
 
@@ -187,12 +222,6 @@ AGPL-3.0
 > 如果本项目对您的生活 / 工作产生了帮助，或者您关注本项目的未来发展，请给项目 Star，这是我维护这个开源项目的动力 <3
 
 语音库的「＋ 添加」可以新建全局快捷绑定。遇到同名绑定或全局快捷池时会拒绝覆盖，已有绑定可在「快捷绑定」中编辑。
-
-## 管理页面外观
-
-在页面右上角点击外观图标，选择「自动」「浅色」或「深色」。自动模式优先跟随 AstrBot，无法取得面板配色时跟随设备设置。偏好按登录账号保存在插件数据目录。
-
-新版和经典版共享外观偏好，默认跟随 AstrBot。语音库的波形支持点击、拖动和方向键定位，也可以暂停或静音。音量仅影响网页试听。
 
 ## 本地验证与发布
 
