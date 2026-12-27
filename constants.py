@@ -9,7 +9,7 @@ import re
 # 这三个文件不是 Python，无法引用本常量。
 
 PLUGIN_NAME = "astrbot_plugin_mrfz"
-PLUGIN_VERSION = "4.0.0"
+PLUGIN_VERSION = "4.0.1"
 
 # ============================================================
 # 文件大小限制

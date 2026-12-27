@@ -1,13 +1,13 @@
 # 明日方舟角色语音插件 astrbot_plugin_mrfz
 
-## v4.0.0
+## v4.0.1
 
 这是一个通过 PRTS Wiki 获取明日方舟干员基础与皮肤语音的 AstrBot 插件，支持中文（普通话/方言）、日语、英语、韩语、意大利语、俄语、德语、西班牙语和法语；实际可用语音以 PRTS 登记的资源为准。
 内置了 PRTS 终端风格的图片渲染引擎，支持模糊匹配和自定义语音绑定。
 
-[下载 v4.0.0 安装包](https://github.com/zhewang448/astrbot_plugin_mrfz/releases/download/v4.0.0/astrbot_plugin_mrfz-v4.0.0.zip) · [SHA-256 校验文件](https://github.com/zhewang448/astrbot_plugin_mrfz/releases/download/v4.0.0/astrbot_plugin_mrfz-v4.0.0.zip.sha256) · [版本说明](https://github.com/zhewang448/astrbot_plugin_mrfz/releases/tag/v4.0.0)
+[下载 v4.0.1 安装包](https://github.com/zhewang448/astrbot_plugin_mrfz/releases/download/v4.0.1/astrbot_plugin_mrfz-v4.0.1.zip) · [SHA-256 校验文件](https://github.com/zhewang448/astrbot_plugin_mrfz/releases/download/v4.0.1/astrbot_plugin_mrfz-v4.0.1.zip.sha256) · [版本说明](https://github.com/zhewang448/astrbot_plugin_mrfz/releases/tag/v4.0.1)
 
-本页的下载链接指向已发布的 v4.0.0。当前源码另有[未发布改动](CHANGELOG.md#未发布)，包括索引、检索和异常恢复优化；安装正式包不会包含这些改动。
+语音库翻页复用已有搜索结果。下载取消和插件卸载会等待索引更新完成，已保存的语音仍可检索。详见[更新日志](CHANGELOG.md)。
 
 ## 访问统计
 
@@ -47,15 +47,15 @@
 
 **新版深色语音库**
 
-![新版深色语音库](https://raw.githubusercontent.com/zhewang448/astrbot_plugin_mrfz/v4.0.0/.github/screenshots/modern-1440-library-dark.png)
+![新版深色语音库](https://raw.githubusercontent.com/zhewang448/astrbot_plugin_mrfz/v4.0.1/.github/screenshots/modern-1440-library-dark.png)
 
 **新版浅色语音库**
 
-![新版浅色语音库](https://raw.githubusercontent.com/zhewang448/astrbot_plugin_mrfz/v4.0.0/.github/screenshots/modern-1440-library-light.png)
+![新版浅色语音库](https://raw.githubusercontent.com/zhewang448/astrbot_plugin_mrfz/v4.0.1/.github/screenshots/modern-1440-library-light.png)
 
 **经典版深色语音库**
 
-![经典版深色语音库](https://raw.githubusercontent.com/zhewang448/astrbot_plugin_mrfz/v4.0.0/.github/screenshots/classic-1440-library-dark.png)
+![经典版深色语音库](https://raw.githubusercontent.com/zhewang448/astrbot_plugin_mrfz/v4.0.1/.github/screenshots/classic-1440-library-dark.png)
 
 </details>
 
@@ -83,7 +83,7 @@ AstrBot `>= 4.26.0` 会自动发现插件的 `voice-manager` Page。安装并重
 5. 选择一名干员，或留空检查全部已下载干员。检查会刷新 PRTS 资源清单，统计所有支持语言及皮肤的空缺。执行补全只下载缺少的文件，保留已有录音。PRTS 记录有时包含 CDN 实际没有的资源位，补全后的“源站无文件”单独统计，下次检查仍可能提示缺少。
 6. 在任务页查看进度、取消任务，或重试失败、部分完成和已取消的下载及增量任务。相同参数的进行中任务会合并，排队和执行中的任务合计最多 20 个。多个干员共用 4 个语音下载名额。取消下载后，已写入的语音仍可使用。重载插件会清空任务列表。
 
-### 当前开发版的取消与缓存行为
+### 下载取消与缓存行为
 
 - **取消下载**：在任务页点一次「取消」即可。已经写入的录音不会回滚；正在下载的任务会等待文件操作和索引更新完成，再显示「已取消」并允许重试。重复点击不会中断收尾。卸载或重载也会等待正在收尾的页面任务，期间不能再排入新任务。聊天里的 `/stop` 并不是页面任务的取消按钮。
 - **概览与档案**：两套页面共用后台统计。首次打开或索引变化后，概览和档案列表合并遍历语音目录；之后复用同一版统计。回收站数量单独刷新。磁盘占用统计包含目录内损坏的 WAV，皮肤回退录音只计入原文件的大小，所以文件数未必等于可播放条目数。
@@ -169,7 +169,7 @@ astrbot_plugin_mrfz/
 ├── main.py                 # 聊天指令、启动任务与页面注册
 ├── data_source.py          # 语音扫描、角色与皮肤解析、PRTS 缓存和下载
 ├── library.py              # 台词检索与分页缓存、语音池、收藏、查重
-├── normalized_cache.py     # 当前开发版新增：聊天音量均衡与副本清理
+├── normalized_cache.py     # v4.0.1 新增：聊天音量均衡与副本清理
 ├── renderer.py             # 图片渲染模块
 ├── voice_page.py           # Pages 管理后端
 ├── prts.py                 # PRTS Wiki API 客户端
@@ -229,7 +229,7 @@ ZIP 导入会先完成校验和备份，再统一提交；写入失败会尝试�
 | 有录音，却显示「暂无台词文本」 | 音频和文字分开保存。先按干员或标题搜索。允许联网时，可用 `/方舟台词搜索 干员名 关键词` 尝试补充缓存；上游没有对应译文时仍会留空。 |
 | 手工放入 WAV 后搜索不到 | 检查目录层级、语言代码和语音标题；空文件或损坏的 WAV 不会入库。索引通常复用 60 秒，过期后在下次需要时扫描。需要立即刷新时，在新版点「重建索引」，经典版点「重新扫描索引」。不要直接删除 `voice_index.json`，其中还保存皮肤映射和迁移进度。 |
 | 皮肤下某句能播放，却找不到对应皮肤文件 | 先看档案详情中的回退状态。这句话可能来自同语言的本体录音，不能作为皮肤自己的文件删除。 |
-| 升级后没有「语音库」或页面加载失败 | 核对插件目录是否同时包含 `library.py`、`pages/voice-manager/library.js` 和 `theme.js`。部署当前开发版时还需一并复制 `normalized_cache.py`，不要只替换入口脚本。确认插件已成功加载后，重新打开管理页面。 |
+| 升级后没有「语音库」或页面加载失败 | 核对插件目录是否同时包含 `library.py`、`pages/voice-manager/library.js` 和 `theme.js`。升级到 v4.0.1 时还需一并复制 `normalized_cache.py`，不要只替换入口脚本。确认插件已成功加载后，重新打开管理页面。 |
 
 ## 📅 更新日志
 
