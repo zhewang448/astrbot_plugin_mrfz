@@ -486,6 +486,126 @@ class VoiceLibraryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cn.read_bytes(), original)
         self.assertTrue(self.manager._is_valid_wav_file(output))
 
+    def test_exact_search_uses_one_archive_and_paging_skips_unneeded_texts(self):
+        for i in range(12):
+            name = f"Unit{i:02d}"
+            write_wav(self.manager.voices_dir / name / "fr" / f"{self.one}.wav")
+            self.manager._store_voice_texts(
+                name, {"": {self.one: {"fr": f"Bonjour {i}"}}}
+            )
+        self.manager.scan_voice_files()
+        self.assertTrue(self.manager.add_operator_alias("Last", "Unit11")[0])
+        with (
+            patch.object(
+                self.manager, "_read_json_file", wraps=self.manager._read_json_file
+            ) as read,
+            patch.object(
+                self.manager,
+                "_parse_character_reference",
+                wraps=self.manager._parse_character_reference,
+            ) as parse,
+        ):
+            hit = self.lib.search("BONJOUR", "last", "fr", self.one, 0, 1)
+            self.assertEqual(hit["total"], 1)
+            self.assertEqual(hit["items"][0]["text"], "Bonjour 11")
+            self.assertLessEqual(parse.call_count, 3)
+            self.assertEqual(read.call_count, 1)
+            read.reset_mock()
+            result = self.lib.search(language="fr", offset=5, limit=2)
+            self.assertEqual(result["total"], 12)
+            self.assertEqual(
+                [row["text"] for row in result["items"]], ["Bonjour 5", "Bonjour 6"]
+            )
+            self.assertEqual(read.call_count, 2)
+            read.reset_mock()
+            self.assertEqual(self.lib.search(offset=14), {"items": [], "total": 14})
+            self.assertEqual(self.lib.search(character="Missing")["total"], 0)
+            self.assertEqual(self.lib.search(language="us")["total"], 0)
+            read.assert_not_called()
+            result = self.lib.search("bonjour", offset=11, limit=1)
+            self.assertEqual(result["total"], 12)
+            self.assertEqual(result["items"][0]["character"], "Unit11")
+
+    def test_partial_text_corruption_preserves_valid_base_and_skin_lines(self):
+        write_wav(self.operator / "skin" / "Winter" / "cn" / f"{self.two}.wav")
+        self.manager.scan_voice_files()
+        ref = "Operator皮肤[Winter]"
+        self.manager._store_voice_texts(
+            "Operator",
+            {
+                "": {self.one: {"cn": "base"}, self.two: {"cn": None}},
+                "Winter": {self.one: {"cn": []}, self.two: {"cn": "skin"}},
+            },
+        )
+        rows = self.lib.search(character=ref)["items"]
+        self.assertEqual([r["text"] for r in rows], ["base", "skin"])
+        self.manager._store_voice_texts("Operator", {"": [], "Winter": "broken"})
+        rows = self.lib.search(character=ref)["items"]
+        self.assertEqual([r["text"] for r in rows], ["", ""])
+
+    def test_page_and_playback_keep_skin_snapshot_until_partial_rescan(self):
+        path = write_wav(self.operator / "skin" / "Winter" / "fr" / f"{self.one}.wav")
+        self.manager.scan_voice_files()
+        ref = "Operator皮肤[Winter]"
+        old_id = self.pm._skin_package(ref)[1]
+        new_id, _, _ = self.manager._register_skin_metadata(
+            "Operator", "中文(Winter)", "voice_cn/id_123", "cn"
+        )
+        self.assertNotEqual(old_id, new_id)
+        self.assertNotIn(old_id, self.manager.skin_metadata["Operator"])
+        self.assertEqual(self.pm._all_archives()[-1]["resourceId"], old_id)
+        self.assertEqual(self.manager.get_voice_path(ref, self.one, "fr"), path)
+        self.manager.scan_voice_files("Operator")
+        self.assertEqual(self.pm._all_archives()[-1]["resourceId"], new_id)
+        self.assertEqual(self.manager.get_skin_name_matches(old_id), [])
+        self.assertEqual(self.manager.get_skin_name_matches(new_id), [ref])
+
+    async def test_pool_and_binding_only_validate_selected_language_once(self):
+        self.pm.custom_mappings["go"] = {
+            "character": "Operator",
+            "voice": self.two,
+            "lang": None,
+        }
+        pool = {"trigger": "go", "items": [self.item], "mode": "cycle"}
+        with patch.object(
+            self.manager, "get_voice_path", wraps=self.manager.get_voice_path
+        ) as check:
+            self.assertEqual(self.lib.select(pool, self.sid, ["jp"])["language"], "jp")
+            check.assert_called_once_with("Operator", self.two, "jp")
+            check.reset_mock()
+            self.pm.config_store.current.language_priority = ["jp"]
+            self.assertTrue((await self.pm.bindings())["items"][0]["available"])
+            check.assert_called_once_with("Operator", self.two, "jp")
+            self.jp.unlink()
+            self.assertIsNone(self.lib.select(pool, self.sid, ["jp"]))
+            self.assertFalse((await self.pm.bindings())["items"][0]["available"])
+
+    async def test_binding_save_failure_restores_chat_and_page_state(self):
+        mappings = self.plugin.custom_mappings
+        old = {"character": "Operator", "voice": self.one, "lang": "cn"}
+        mappings["go"] = old
+        self.plugin._save_custom_commands = self.pm.save_custom_commands = Mock(
+            return_value=False
+        )
+        request = SimpleNamespace(
+            json=AsyncMock(return_value={"trigger": "go", **self.item})
+        )
+        with patch.object(page, "request", request):
+            self.assertEqual((await self.pm.save_binding())["status_code"], 400)
+            self.assertIs(mappings["go"], old)
+            self.assertEqual((await self.pm.remove_binding())["status_code"], 500)
+            self.assertIs(mappings["go"], old)
+            self.pm._audit.assert_not_called()
+        command = self.plugin.mrfz_bind(self.event, "new", "Operator", self.two)
+        self.assertIn("绑定失败", [x async for x in command][0])
+        self.assertNotIn("new", mappings)
+        command = self.plugin.mrfz_unbind(self.event, "go")
+        self.assertIn("解绑失败", [x async for x in command][0])
+        self.assertIs(mappings["go"], old)
+        with self.assertRaises(OSError):
+            main.persist_binding(mappings, Mock(side_effect=OSError()), "go", None)
+        self.assertIs(mappings["go"], old)
+
     def test_release_versions(self):
         self.assertEqual(data.constants.PLUGIN_VERSION, "4.0.0")
         self.assertIn("version: v4.0.0", (REPO / "metadata.yaml").read_text("utf-8"))
