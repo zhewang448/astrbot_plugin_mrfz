@@ -3,26 +3,66 @@
 import hashlib
 import json
 import random
-import re
-import sys
-import time
-import wave
-from array import array
-from collections import defaultdict
-from io import BytesIO
+from collections import OrderedDict, defaultdict
+from collections.abc import Callable
 from pathlib import Path
+from sys import getsizeof
+from threading import Lock
+from typing import NamedTuple
+from weakref import WeakValueDictionary
 
 from astrbot.api import logger
 
 from . import constants
 from .config import ConfigConflict
+from .normalized_cache import NormalizedCache
+
+
+class _CachedMatches(NamedTuple):
+    signature: tuple
+    archives: list
+    hits: dict
+    size: int
+
+
+def persist_binding(
+    mappings: dict,
+    save: Callable[[], bool],
+    trigger: str,
+    value: dict | None,
+) -> bool:
+    """写入或删除一条快捷绑定。保存失败或抛错时恢复共享字典中的原值。"""
+    missing = object()
+    previous = mappings.get(trigger, missing)
+    if value is None:
+        mappings.pop(trigger, None)
+    else:
+        mappings[trigger] = value
+    saved = False
+    try:
+        saved = save()
+        return saved
+    finally:
+        if not saved:
+            if previous is missing:
+                mappings.pop(trigger, None)
+            else:
+                mappings[trigger] = previous
 
 
 class VoiceLibrary:
     """Store named lists and pool definitions independently of the audio index."""
 
+    _MAX_SEARCH_ENTRIES = 4096
+    _MAX_SEARCH_BYTES = 32 * 1024 * 1024
+
     def __init__(self, manager):
         self.manager = manager
+        self._normalized = NormalizedCache(self.manager)
+        self._search_lock = Lock()
+        self._search_readers = WeakValueDictionary()
+        self._search_cache = OrderedDict()
+        self._search_bytes = 0
         self.path = manager.data_dir / "voice_library.json"
         self.last_choices = {}
         self.read_error = False
@@ -181,12 +221,10 @@ class VoiceLibrary:
             character, _ = self.manager.resolve_character_reference(item["character"])
             if not character:
                 continue
-            language = item["language"]
-            if language == "auto":
-                language = self.manager.choose_language(
-                    character, priority, item["voice"]
-                )
-            if self.manager.get_voice_path(character, item["voice"], language):
+            language = self.manager.playable_language(
+                character, item["voice"], item["language"], priority
+            )
+            if language:
                 choices.append({**item, "character": character, "language": language})
         if not choices:
             return None
@@ -218,30 +256,170 @@ class VoiceLibrary:
         Returns:
             Localized voice lines by title.
         """
-        merged = {
-            title: dict(lines)
-            for title, lines in (texts.get("") or {}).items()
-            if isinstance(lines, dict)
-        }
-        base, skin, selector = self.manager._parse_character_reference(reference)
-        if skin and selector:
-            resource = next(
-                iter(self.manager._match_skin_packages(base, selector)), None
-            )
-            name = (
-                self.manager.skin_metadata.get(base, {}).get(resource, {}).get("name")
-            )
+        parsed = self.manager._parse_character_reference(reference)
+        return self._merge_lines(texts, self._skin_name(parsed))
+
+    def _skin_name(self, parsed):
+        base, skin, selector = parsed
+        package = (
+            self.manager.skin_package(base, selector) if skin and selector else None
+        )
+        return package.name if package else None
+
+    def _merge_lines(self, texts, name):
+        merged = {}
+        if not isinstance(texts, dict):
+            return merged
+
+        def overlay(titles):
+            if not isinstance(titles, dict):
+                return
+            for title, lines in titles.items():
+                if isinstance(lines, dict):
+                    merged.setdefault(title, {}).update(
+                        (code, text)
+                        for code, text in lines.items()
+                        if isinstance(text, str)
+                    )
+
+        overlay(texts.get(""))
+        if name:
             for raw_name, titles in texts.items():
                 if (
                     raw_name
-                    and name
                     and self.manager._skin_name_from_label(f"({raw_name})", raw_name)
                     == name
                 ):
-                    for title, lines in titles.items():
-                        if isinstance(lines, dict):
-                            merged.setdefault(title, {}).update(lines)
+                    overlay(titles)
         return merged
+
+    @staticmethod
+    def _text_signature(path):
+        if path is None:
+            return None
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return ()
+        except OSError:
+            return None
+        return (
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+        )
+
+    def _matches(self, key, archives):
+        """Cache immutable hits, never the mutable rows handed to callers."""
+        base, query, *_ = key
+        path = self.manager._voice_text_path(base)
+        # Serialize one operator, not an entire search or a scan. Parallel requests
+        # for the same page share the first read even on a cold cache.
+        with self._search_lock:
+            reader = self._search_readers.setdefault(base, Lock())
+        with reader:
+            signature = self._text_signature(path)
+            with self._search_lock:
+                old = self._search_cache.pop(key, None)
+                if old is not None:
+                    if signature == old.signature and archives == old.archives:
+                        self._search_cache[key] = old
+                        return old.hits
+                    self._search_bytes -= old.size
+
+            payload = (
+                self.manager._read_json_file(path) if path and signature != () else {}
+            )
+            texts = (payload or {}).get("texts", {})
+            hits = {}
+            # Include index tuples, matches, query and retained dialogue in the
+            # budget. Reserve fixed overhead for the signature and LRU node.
+            size = 1024 + sum(map(getsizeof, key))
+            for ref, name, groups in archives:
+                merged = self._merge_lines(texts, name)
+                rows = []
+                size += 256 + getsizeof(ref) + getsizeof(name)
+                for code, titles in groups:
+                    size += 128 + getsizeof(titles)
+                    for title in titles:
+                        line = merged.get(title, {}).get(code, "")
+                        if query in f"{ref} {title} {line}".casefold():
+                            rows.append((code, title, line))
+                            size += 96 + getsizeof(line)
+                hits[ref] = tuple(rows)
+
+            # Do not pin transient read failures or a file replaced during I/O.
+            if (
+                signature is not None
+                and payload is not None
+                and size <= self._MAX_SEARCH_BYTES
+                and signature == self._text_signature(path)
+            ):
+                with self._search_lock:
+                    self._search_cache[key] = _CachedMatches(
+                        signature, archives, hits, size
+                    )
+                    self._search_bytes += size
+                    while (
+                        len(self._search_cache) > self._MAX_SEARCH_ENTRIES
+                        or self._search_bytes > self._MAX_SEARCH_BYTES
+                    ):
+                        _, removed = self._search_cache.popitem(last=False)
+                        self._search_bytes -= removed.size
+            return hits
+
+    def _search_archives(self, character, language, voice):
+        files = self.manager.voice_files
+        if character:
+            ref = self.manager.resolve_character_reference(character)[0] or character
+            references = (ref,) if ref in files else ()
+        else:
+            references = sorted(files)
+        for ref in references:
+            parsed = self.manager._parse_character_reference(ref)
+            if not parsed or (parsed[1] and not parsed[2]):
+                continue
+            groups = tuple(
+                (code, (voice,) if voice else titles)
+                for code, titles in files[ref].items()
+                if (not language or language == code) and (not voice or voice in titles)
+            )
+            if groups:
+                yield ref, parsed, groups
+
+    def _keyword_search(self, query, character, language, voice, offset, limit):
+        # Snapshot only relevant titles and skin names. Unrelated partial scans
+        # leave an operator's key valid; never hold the scan lock during disk I/O.
+        by_base = defaultdict(list)
+        order = {}
+        with self.manager.file_lock:
+            for ref, parsed, groups in self._search_archives(
+                character, language, voice
+            ):
+                order[ref] = parsed[0]
+                snapshot = tuple((code, tuple(titles)) for code, titles in groups)
+                by_base[parsed[0]].append((ref, self._skin_name(parsed), snapshot))
+
+        # Other names may sort between an operator and its skins. Read each
+        # operator once while emitting pages in the original reference order.
+        count = 0
+        rows = []
+        pending = {}
+        for ref, base in order.items():
+            if ref not in pending:
+                key = (base, query, ref if character else "", language, voice)
+                pending.update(self._matches(key, by_base[base]))
+            matches = pending.pop(ref)
+            start = max(0, offset - count)
+            stop = max(0, offset + limit - count)
+            rows.extend(
+                {"character": ref, "language": code, "voice": title, "text": line}
+                for code, title, line in matches[start:stop]
+            )
+            count += len(matches)
+        return {"items": rows, "total": count}
 
     def search(self, query="", character="", language="", voice="", offset=0, limit=50):
         """Search installed voices using locally cached PRTS translations.
@@ -258,39 +436,33 @@ class VoiceLibrary:
             A page of matches and the total number of matching lines.
         """
         query = query.strip().casefold()
-        if character:
-            character = (
-                self.manager.resolve_character_reference(character)[0] or character
+        if query:
+            return self._keyword_search(
+                query, character, language, voice, offset, limit
             )
         count = 0
         rows = []
-        files = self.manager.voice_files
+        end = offset + limit
         last_base = None
-        for ref in sorted(files):
-            parsed = self.manager._parse_character_reference(ref)
-            if (
-                not parsed
-                or (parsed[1] and not parsed[2])
-                or (character and character != ref)
-            ):
-                continue
+        texts = {}
+        for ref, parsed, groups in self._search_archives(character, language, voice):
             base = parsed[0]
-            if last_base != base:
-                last_base = base
-                path = self.manager._voice_text_path(base)
-                cached = self.manager._read_json_file(path) if path else None
-                texts = (cached or {}).get("texts", {})
-            merged = self.lines(ref, texts) if isinstance(texts, dict) else {}
-            for code, titles in files[ref].items():
-                if language and language != code:
+            merged = None
+            for code, titles in groups:
+                # 无关键词时总数由索引确定，页外分组无需读台词文件。
+                if count + len(titles) <= offset or count >= end:
+                    count += len(titles)
                     continue
+                if merged is None:
+                    if last_base != base:
+                        path = self.manager._voice_text_path(base)
+                        cached = self.manager._read_json_file(path) if path else None
+                        texts = (cached or {}).get("texts", {})
+                        last_base = base
+                    merged = self._merge_lines(texts, self._skin_name(parsed))
                 for title in titles:
-                    if voice and title != voice:
-                        continue
                     line = merged.get(title, {}).get(code, "")
-                    if query and query not in f"{ref} {title} {line}".casefold():
-                        continue
-                    if offset <= count < offset + limit:
+                    if offset <= count < end:
                         rows.append(
                             {
                                 "character": ref,
@@ -316,17 +488,10 @@ class VoiceLibrary:
                 continue
             root = self.manager.voices_dir / parsed[0]
             if parsed[1]:
-                key = next(
-                    iter(self.manager._match_skin_packages(parsed[0], parsed[2])), None
-                )
-                name = (
-                    self.manager.skin_metadata.get(parsed[0], {})
-                    .get(key, {})
-                    .get("directory")
-                )
-                if not name:
+                package = self.manager.skin_package(parsed[0], parsed[2])
+                if not package:
                     continue
-                root = root / "skin" / name
+                root = root / "skin" / package.directory
             for lang, titles in languages.items():
                 directory = root / lang
                 if not self.manager._path_is_within(directory, self.manager.voices_dir):
@@ -364,54 +529,4 @@ class VoiceLibrary:
         Returns:
             Path to the normalized copy, or the original on unsupported audio.
         """
-        try:
-            stat = path.stat()
-            if stat.st_size > constants.MAX_VOICE_BYTES:
-                return path
-            identity = hashlib.sha256(
-                f"{path}/{stat.st_size}/{stat.st_mtime_ns}".encode()
-            ).hexdigest()
-            cache = self.manager.data_dir / "normalized"
-            target = cache / f"{identity}.wav"
-            if cache.resolve() != cache.absolute() or target.is_symlink():
-                return path
-            if target.is_file():
-                return target
-            with wave.open(str(path), "rb") as original:
-                if original.getsampwidth() != 2 or original.getcomptype() != "NONE":
-                    return path
-                frames = original.readframes(
-                    min(original.getnframes(), constants.MAX_VOICE_BYTES // 2)
-                )
-                params = original.getparams()
-            samples = array("h", frames)
-            if sys.byteorder != "little":
-                samples.byteswap()
-            peak = max(map(abs, samples), default=0)
-            if not peak:
-                return path
-            rms = (sum(x * x for x in samples) / len(samples)) ** 0.5
-            gain = min(4125 / rms, 32000 / peak, 8)
-            out = array("h", (round(x * gain) for x in samples))
-            if sys.byteorder != "little":
-                out.byteswap()
-            buffer = BytesIO()
-            with wave.open(buffer, "wb") as output:
-                output.setparams(params)
-                output.writeframes(out.tobytes())
-            self.manager._atomic_write_bytes(target, buffer.getvalue())
-            # Do not evict recently queued audio while the adapter may still be reading it.
-            for old in sorted(
-                (
-                    p
-                    for p in cache.glob("*.wav")
-                    if re.fullmatch(r"[a-f0-9]{64}", p.stem) and not p.is_symlink()
-                ),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )[100:]:
-                if old.stat().st_mtime < time.time() - 600:
-                    old.unlink(missing_ok=True)
-            return target
-        except (wave.Error, EOFError, OSError, ValueError, OverflowError):
-            return path
+        return self._normalized.normalize(path)

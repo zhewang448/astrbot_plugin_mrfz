@@ -15,7 +15,7 @@ import aiohttp
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
 from uuid import uuid4
 
 from astrbot.api import logger
@@ -31,11 +31,20 @@ from PIL import Image as PILImage
 
 from . import constants
 from .config import ConfigConflict
+from .data_source import wait_for_cleanup
+from .library import persist_binding
 from .prts import PRTSLookupError, PRTSNotFoundError, resolve_title
 
 
 PLUGIN_NAME = constants.PLUGIN_NAME
 PAGE_PREFIX = f"/{PLUGIN_NAME}/page"
+
+
+class _ArchiveSnapshot(NamedTuple):
+    generation: int
+    archives: list[dict]
+    total_bytes: int
+    wav_files: int
 
 
 class VoicePageManager:
@@ -109,13 +118,14 @@ class VoicePageManager:
         self._preview_cleanup_lock = threading.Lock()
         self._tasks: Dict[str, dict] = {}
         self._task_handles: Dict[str, asyncio.Task] = {}
+        self._cancelling: set[asyncio.Task] = set()
+        self._closing = False
         self._task_runners = {}
         self._duplicate_lock = asyncio.Lock()
         self._operation_previews: Dict[str, dict] = {}
         self._latest_integrity: dict = self._load_integrity_report()
-        # (扫描代次, 数据)：文件变动都会触发重新扫描，代次变化即缓存失效。
-        self._archives_cache: Optional[tuple[int, list[dict]]] = None
-        self._storage_cache: Optional[tuple[int, tuple[int, int]]] = None
+        self._archive_cache: Optional[_ArchiveSnapshot] = None
+        self._archive_task: Optional[asyncio.Task] = None
         self._audit_lines = self._count_audit_lines()
         self._last_page_cleanup = time.monotonic()
         self._cleanup_operation_previews(remove_orphans=True)
@@ -532,18 +542,11 @@ class VoicePageManager:
 
         base, _, selector = parsed
 
-        for resource_id in self.voice_mgr._match_skin_packages(base, selector):
-            info = self.voice_mgr.skin_metadata.get(base, {}).get(resource_id, {})
-            directory = str(info.get("directory", "")).strip()
-            skin_name = str(info.get("name", "")).strip() or directory
-
-            if not self.voice_mgr._is_safe_component(
-                directory,
-                self.voice_mgr.MAX_SKIN_ID_LENGTH,
-            ):
-                break
-
-            return base, resource_id, skin_name, directory
+        package = self.voice_mgr.skin_package(base, selector)
+        if package and self.voice_mgr._is_safe_component(
+            package.directory, self.voice_mgr.MAX_SKIN_ID_LENGTH,
+        ):
+            return base, package.resource_id, package.name, package.directory
 
         raise ValueError("皮肤语音档案已失效，请重新扫描")
 
@@ -730,6 +733,7 @@ class VoicePageManager:
         character: str,
         *,
         resource_id: Optional[str] = None,
+        disk_stats: Optional[dict[Path, tuple[int, float]]] = None,
     ) -> dict:
         parsed = self.voice_mgr._parse_character_reference(character)
 
@@ -761,7 +765,9 @@ class VoicePageManager:
         for voices in package.values():
             own_voice_count += len(voices)
 
-        if archive_root is not None and archive_root.is_dir():
+        if disk_stats is not None:
+            total_bytes, latest_mtime = disk_stats.get(archive_root, (0, 0.0))
+        elif archive_root is not None and archive_root.is_dir():
             if is_skin:
                 roots = [(archive_root, 2)]
             else:
@@ -771,9 +777,9 @@ class VoicePageManager:
                 ]
 
             for root, depth in roots:
-                for stat in self._iter_wav_stats(root, depth):
-                    total_bytes += stat.st_size
-                    latest_mtime = max(latest_mtime, stat.st_mtime)
+                for _, _, size, mtime in self._iter_wav_stats(root, depth):
+                    total_bytes += size
+                    latest_mtime = max(latest_mtime, mtime)
 
         languages = list(self.voice_mgr.voice_index.get(character, []))
         playable_voice_count = sum(
@@ -808,12 +814,16 @@ class VoicePageManager:
         }
 
     @staticmethod
-    def _iter_wav_stats(directory: Path, depth: int):
-        """遍历目录下的 WAV 并给出 stat，最多向下 depth 层子目录。
+    def _iter_wav_stats(directory: Path, depth: int, voice_root: Optional[Path] = None):
+        """按目录汇总直接包含的 WAV（包括损坏文件），不保留逐文件 stat。
 
-        不跟随符号链接，因此结果一定位于 directory 内，无需逐个 resolve()。
-        Windows 上 DirEntry.stat() 直接来自目录枚举结果，不额外访问磁盘。
+        全库统计到第四层；皮肤包原有的档案统计还覆盖包内第二层（第五层）。
         """
+        if voice_root is not None and directory.parent.parent == voice_root:
+            if os.path.normcase(directory.name) == "skin":
+                depth += 1
+        count = size = 0
+        latest = 0.0
         try:
             with os.scandir(directory) as entries:
                 for entry in entries:
@@ -825,28 +835,44 @@ class VoicePageManager:
                                 yield from VoicePageManager._iter_wav_stats(
                                     Path(entry.path),
                                     depth - 1,
+                                    voice_root,
                                 )
                         elif entry.name.lower().endswith(".wav") and entry.is_file(
                             follow_symlinks=False
                         ):
-                            yield entry.stat(follow_symlinks=False)
+                            stat = entry.stat(follow_symlinks=False)
+                            count += 1
+                            size += stat.st_size
+                            latest = max(latest, stat.st_mtime)
                     except OSError:
                         continue
         except OSError:
-            return
+            pass
+        if count:
+            yield directory, count, size, latest
 
-    def _all_archives(self) -> list[dict]:
-        """所有档案的汇总，按扫描代次缓存；调用方不要修改返回的字典。"""
-        generation = self.voice_mgr.scan_generation
+    def _scan_archive_storage(self):
+        """一次遍历同时计算全局总量与档案大小，未知目录仍计入全局。"""
+        disk_stats = {}
+        total_bytes = wav_files = 0
+        for directory, count, size, mtime in self._iter_wav_stats(
+            self.voices_dir, 4, self.voices_dir
+        ):
+            parts = directory.relative_to(self.voices_dir).parts
+            if len(parts) <= 4:
+                total_bytes += size
+                wav_files += count
+            if len(parts) == 2 and os.path.normcase(parts[1]) in self.voice_mgr.LANGUAGE_MAP:
+                root = directory.parent
+            elif len(parts) >= 3 and os.path.normcase(parts[1]) == "skin":
+                root = self.voices_dir.joinpath(*parts[:3])
+            else:
+                continue
+            previous, latest = disk_stats.get(root, (0, 0.0))
+            disk_stats[root] = (previous + size, max(latest, mtime))
+        return disk_stats, total_bytes, wav_files
 
-        if self._archives_cache and self._archives_cache[0] == generation:
-            return self._archives_cache[1]
-
-        result = self._build_all_archives()
-        self._archives_cache = (generation, result)
-        return result
-
-    def _build_all_archives(self) -> list[dict]:
+    def _build_all_archives(self, disk_stats: dict[Path, tuple[int, float]]) -> list[dict]:
         result = []
 
         for character in sorted(self.voice_mgr.voice_files):
@@ -855,7 +881,7 @@ class VoicePageManager:
             if not parsed or parsed[1]:
                 continue
 
-            result.append(self._archive_summary(character))
+            result.append(self._archive_summary(character, disk_stats=disk_stats))
 
         for base in sorted(self.voice_mgr.skin_voice_index):
             for resource_id in sorted(self.voice_mgr.skin_voice_index[base]):
@@ -868,32 +894,78 @@ class VoicePageManager:
                     self._archive_summary(
                         reference,
                         resource_id=resource_id,
+                        disk_stats=disk_stats,
                     )
                 )
 
         return result
 
-    def _storage_stats(self) -> dict:
-        generation = self.voice_mgr.scan_generation
+    def _load_archive_snapshot(self) -> _ArchiveSnapshot:
+        """只在发布前与索引扫描同步；遍历目录和解析路径不占用文件锁。"""
+        while not self._closing:
+            generation = self.voice_mgr.scan_generation
+            cached = self._archive_cache
+            if cached is not None and cached.generation == generation:
+                return cached
+            disk_stats, total_bytes, wav_files = self._scan_archive_storage()
+            if self._closing or generation != self.voice_mgr.scan_generation:
+                continue
+            try:
+                archives = self._build_all_archives(disk_stats)
+            except (KeyError, ValueError):
+                # 建表期间另一线程可能替换了索引，导致旧皮肤引用失效。
+                with self.voice_mgr.file_lock:
+                    if generation != self.voice_mgr.scan_generation:
+                        continue
+                raise
+            with self.voice_mgr.file_lock:
+                if generation == self.voice_mgr.scan_generation and not self._closing:
+                    self._archive_cache = _ArchiveSnapshot(
+                        generation, archives, total_bytes, wav_files
+                    )
+                    return self._archive_cache
+        raise asyncio.CancelledError
 
-        if self._storage_cache and self._storage_cache[0] == generation:
-            total_bytes, wav_files = self._storage_cache[1]
-        else:
-            total_bytes = 0
-            wav_files = 0
+    def _all_archives(self) -> list[dict]:
+        """同步读取；页面请求使用 _archive_snapshot，避免阻塞事件循环。"""
+        return self._load_archive_snapshot().archives
 
-            # 语音树为 角色/语言/*.wav 与 角色/skin/目录/语言/*.wav，最深四层。
-            for stat in self._iter_wav_stats(self.voices_dir, 4):
-                wav_files += 1
-                total_bytes += stat.st_size
+    def _archive_done(self, task: asyncio.Task) -> None:
+        if self._archive_task is task:
+            self._archive_task = None
+        if not task.cancelled():
+            task.exception()  # 即使所有请求均已断开，也收回工作任务的异常。
 
-            self._storage_cache = (generation, (total_bytes, wav_files))
+    async def _archive_snapshot(self) -> _ArchiveSnapshot:
+        while not self._closing:
+            cached = self._archive_cache
+            if cached is not None and cached.generation == self.voice_mgr.scan_generation:
+                return cached
+            if self._archive_task is None or self._archive_task.done():
+                self._archive_task = asyncio.create_task(
+                    asyncio.to_thread(self._load_archive_snapshot)
+                )
+                self._archive_task.add_done_callback(self._archive_done)
+            # 请求取消不影响同代的其他读者；唤醒后重新核对代次。
+            await asyncio.shield(self._archive_task)
+        raise asyncio.CancelledError
 
-        trash_items = self._count_trash_items()
+    async def _close_archive_snapshot(self) -> None:
+        self._closing = True
+        try:
+            if self._archive_task is not None:
+                await wait_for_cleanup(
+                    asyncio.gather(self._archive_task, return_exceptions=True)
+                )
+        finally:
+            self._archive_cache = None
+
+    def _storage_stats(self, snapshot: Optional[_ArchiveSnapshot] = None) -> dict:
+        snapshot = snapshot or self._load_archive_snapshot()
         return {
-            "bytes": total_bytes,
-            "wavFiles": wav_files,
-            "trashItems": trash_items,
+            "bytes": snapshot.total_bytes,
+            "wavFiles": snapshot.wav_files,
+            "trashItems": self._count_trash_items(),
         }
 
     async def _audit(
@@ -982,8 +1054,9 @@ class VoicePageManager:
 
     async def overview(self):
         await self.scan_callback(False)
-        archives = self._all_archives()
-        storage = self._storage_stats()
+        snapshot = await self._archive_snapshot()
+        archives = snapshot.archives
+        storage = await asyncio.to_thread(self._storage_stats, snapshot)
         operators = sum(item["kind"] == "operator" for item in archives)
         skins = sum(item["kind"] == "skin" for item in archives)
         languages = sorted(
@@ -1008,7 +1081,7 @@ class VoicePageManager:
                     for item in self._tasks.values()
                 ),
                 "integrity": self._latest_integrity,
-                "recentAudit": self._read_audit(8),
+                "recentAudit": await asyncio.to_thread(self._read_audit, 8),
             }
         )
 
@@ -1090,7 +1163,7 @@ class VoicePageManager:
         query = str(request.query.get("q", "")).strip().casefold()
         kind = str(request.query.get("kind", "all")).strip()
         language = str(request.query.get("language", "all")).strip()
-        items = self._all_archives()
+        items = (await self._archive_snapshot()).archives
 
         if query:
             items = [
@@ -1384,13 +1457,7 @@ class VoicePageManager:
                 finally:
                     await asyncio.to_thread(self.voice_mgr.scan_voice_files)
 
-            cleanup = asyncio.create_task(finish())
-            while not cleanup.done():
-                try:
-                    await asyncio.shield(cleanup)
-                except asyncio.CancelledError:
-                    continue
-            cleanup.result()
+            await wait_for_cleanup(finish())
             raise
 
     def _replace_voice_file(self, source, target, reason):
@@ -2187,6 +2254,7 @@ class VoicePageManager:
                 key=lambda current: current.get("createdAt", ""),
             )
             if item.get("status") not in {"queued", "running"}
+            and self._task_handles[item["id"]].done()
         ]
 
         while len(self._tasks) > self.MAX_TASK_ITEMS and finished:
@@ -2217,10 +2285,10 @@ class VoicePageManager:
             Initial public task state, or the existing identical task.
 
         Raises:
-            ValueError: Too many operations are already pending.
+            ValueError: Queue is full or the plugin is shutting down.
         """
-        if not hasattr(self, "_task_runners"):
-            self._task_runners = {}
+        if self._closing:
+            raise ValueError("插件正在停止，不能添加新任务")
         active = [
             t for t in self._tasks.values() if t["status"] in ("queued", "running")
         ]
@@ -2283,10 +2351,10 @@ class VoicePageManager:
                     },
                     username=username,
                 )
-                self._trim_tasks()
 
         handle = asyncio.create_task(wrapped())
         self._task_handles[task_id] = handle
+        handle.add_done_callback(lambda _: self._trim_tasks())
         self._trim_tasks()
         return dict(record)
 
@@ -2443,10 +2511,9 @@ class VoicePageManager:
                     )
                 except asyncio.CancelledError:
                     if generation == self.voice_mgr.scan_generation:
-                        await asyncio.to_thread(
-                            self.voice_mgr.scan_voice_files,
-                            self.voice_mgr._base_character(character),
-                        )
+                        # 正常下载在角色锁内完成重扫；仅为进入下载前的中断兜底。
+                        base = self.voice_mgr._base_character(character)
+                        await self.voice_mgr.rescan(self.voice_mgr.resolve_operator_alias(base))
                     record["result"] = {"character": character, **stats}
                     raise
             if not success:
@@ -2574,6 +2641,26 @@ class VoicePageManager:
         )
         return json_response({"items": items})
 
+    def _cancel_once(self, handle: asyncio.Task, record: dict) -> None:
+        """Don't interrupt the same task's session close, rescan or audit twice."""
+        if handle in self._cancelling or handle.done():
+            return
+        if record["status"] == "queued":
+            # An unstarted coroutine never enters wrapped()'s finally block.
+            record.update(
+                status="cancelled",
+                message="已取消",
+                finishedAt=self._utc_now(),
+                retryable=record["kind"] in ("fetch", "updates"),
+            )
+        elif record["status"] == "running":
+            record["message"] = "正在取消，等待任务收尾"
+        else:
+            return
+        self._cancelling.add(handle)
+        handle.add_done_callback(self._cancelling.discard)
+        handle.cancel()
+
     async def cancel_task(self):
         payload = await request.json(default={})
         task_id = payload.get("id") if isinstance(payload, dict) else None
@@ -2583,27 +2670,21 @@ class VoicePageManager:
         if handle is None or record is None:
             return error_response("任务不存在", status_code=404)
 
-        if handle.done() or record.get("status") not in {"queued", "running"}:
-            return error_response("任务已经结束")
-
-        if record["status"] == "queued":
-            record.update(
-                status="cancelled",
-                message="已取消",
-                finishedAt=self._utc_now(),
-                retryable=record["kind"] in ("fetch", "updates"),
-            )
-        handle.cancel()
+        if record.get("status") != "cancelled":
+            if handle.done() or record["status"] not in {"queued", "running"}:
+                return error_response("任务已经结束")
+            self._cancel_once(handle, record)
         return json_response({"cancelled": True, "id": task_id})
 
     async def rescan(self):
         await self.scan_callback(True)
         await self._audit("rescan", "voice_index")
+        snapshot = await self._archive_snapshot()
         return json_response(
             {
                 "rescanned": True,
-                "archives": len(self._all_archives()),
-                "storage": self._storage_stats(),
+                "archives": len(snapshot.archives),
+                "storage": await asyncio.to_thread(self._storage_stats, snapshot),
             }
         )
 
@@ -2770,6 +2851,11 @@ class VoicePageManager:
         await self.scan_callback(False)
         items = []
 
+        priority = (
+            self.config_store.current.language_priority
+            if hasattr(self, "config_store")
+            else []
+        )
         for trigger, info in sorted(self.custom_mappings.items()):
             if not isinstance(info, dict):
                 continue
@@ -2777,15 +2863,9 @@ class VoicePageManager:
             character = str(info.get("character", ""))
             voice = str(info.get("voice", ""))
             language = info.get("lang")
-            priority = (
-                self.config_store.current.language_priority
-                if hasattr(self, "config_store")
-                else []
+            resolved_language = self.voice_mgr.playable_language(
+                character, voice, language, priority
             )
-            resolved_language = language or self.voice_mgr.choose_language(
-                character, priority, voice
-            )
-            path = self.voice_mgr.get_voice_path(character, voice, resolved_language)
             items.append(
                 {
                     "trigger": trigger,
@@ -2797,8 +2877,8 @@ class VoicePageManager:
                         if language
                         else "自动"
                     ),
-                    "available": bool(path),
-                    "resolvedLanguage": resolved_language if path else None,
+                    "available": bool(resolved_language),
+                    "resolvedLanguage": resolved_language,
                 }
             )
 
@@ -2833,11 +2913,8 @@ class VoicePageManager:
             if language is not None and language not in self.voice_mgr.LANGUAGE_MAP:
                 raise ValueError("语言代码无效")
 
-            if language is not None:
-                if self.voice_mgr.get_voice_path(character, voice, language) is None:
-                    raise ValueError("所选语言下没有该语音")
-            elif self.voice_mgr.choose_language(character, [], voice) == "nodownload":
-                raise ValueError("当前档案没有该语音")
+            if not self.voice_mgr.playable_language(character, voice, language, []):
+                raise ValueError("所选语言下没有该语音" if language else "当前档案没有该语音")
 
             new_value = {
                 "character": character,
@@ -2846,19 +2923,13 @@ class VoicePageManager:
             }
 
             async with self._mutation_lock:
-                previous = self.custom_mappings.get(trigger)
                 if payload.get("createOnly") is True and (
-                    previous is not None or ("", trigger) in self.voice_mgr.library.pools
+                    trigger in self.custom_mappings or ("", trigger) in self.voice_mgr.library.pools
                 ):
                     raise ValueError("触发词已存在，请改用其他名称或前往快捷绑定编辑")
-                self.custom_mappings[trigger] = new_value
-
-                if not self.save_custom_commands():
-                    if previous is None:
-                        self.custom_mappings.pop(trigger, None)
-                    else:
-                        self.custom_mappings[trigger] = previous
-
+                if not persist_binding(
+                    self.custom_mappings, self.save_custom_commands, trigger, new_value
+                ):
                     raise ValueError("保存快捷绑定失败")
 
             await self._audit(
@@ -2884,16 +2955,12 @@ class VoicePageManager:
             else ""
         )
 
-        if trigger not in self.custom_mappings:
-            return error_response("快捷绑定不存在", status_code=404)
-
-        previous = self.custom_mappings[trigger]
-
         async with self._mutation_lock:
-            self.custom_mappings.pop(trigger, None)
-
-            if not self.save_custom_commands():
-                self.custom_mappings[trigger] = previous
+            if trigger not in self.custom_mappings:
+                return error_response("快捷绑定不存在", status_code=404)
+            if not persist_binding(
+                self.custom_mappings, self.save_custom_commands, trigger, None
+            ):
                 return error_response("保存快捷绑定失败", status_code=500)
 
         await self._audit("remove_binding", trigger)
@@ -3071,10 +3138,14 @@ class VoicePageManager:
         return json_response({"items": self._read_audit(limit)})
 
     async def terminate(self) -> None:
-        handles = [handle for handle in self._task_handles.values() if not handle.done()]
-
-        for handle in handles:
-            handle.cancel()
-
-        if handles:
-            await asyncio.gather(*handles, return_exceptions=True)
+        self._closing = True
+        handles = []
+        for task_id, handle in self._task_handles.items():
+            if not handle.done():
+                self._cancel_once(handle, self._tasks[task_id])
+                handles.append(handle)
+        try:
+            if handles:
+                await wait_for_cleanup(asyncio.gather(*handles, return_exceptions=True))
+        finally:
+            await self._close_archive_snapshot()

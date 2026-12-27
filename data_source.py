@@ -7,7 +7,9 @@ import tempfile
 import threading
 import time
 import weakref
+from collections import Counter
 from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 from stat import S_ISREG
@@ -22,7 +24,73 @@ from . import constants, prts
 from .library import VoiceLibrary
 from .prts import PRTSLookupError, PRTSNotFoundError
 
-__all__ = ["PRTSLookupError", "PRTSNotFoundError", "VoiceManager"]
+__all__ = ["PRTSLookupError", "PRTSNotFoundError", "VoiceManager", "wait_for_cleanup"]
+
+
+async def wait_for_cleanup(awaitable):
+    """Finish one cleanup even under repeated cancellation, then propagate it.
+
+    A thread running a filesystem operation cannot be cancelled by asyncio.
+    Keep a strong reference and don't release the caller's lock before it exits.
+    """
+    worker = asyncio.ensure_future(awaitable)
+    cancelled = None
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    result = worker.result()
+    if cancelled is not None:
+        raise cancelled
+    return result
+
+
+@dataclass(frozen=True)
+class _SkinPackage:
+    resource_id: str
+    reference: str
+    name: str
+    directory: str
+
+
+@dataclass
+class _SkinLookup:
+    """只索引本次扫描实际有录音的包，不把派生数据写进 voice_index.json。"""
+
+    packages: dict[str, dict[str, _SkinPackage]] = field(default_factory=dict)
+    selectors: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    options: dict[str, list[str]] = field(default_factory=dict)
+    by_name: dict[str, set[str]] = field(default_factory=dict)
+
+    def without(self, character: str) -> "_SkinLookup":
+        """局部重扫只移除该角色，不能修改读取方仍持有的旧索引。"""
+        removed = set(self.options.get(character, ()))
+        return _SkinLookup(
+            packages={k: v for k, v in self.packages.items() if k != character},
+            selectors={k: v for k, v in self.selectors.items() if k[0] != character},
+            options={k: v for k, v in self.options.items() if k != character},
+            by_name={k: kept for k, v in self.by_name.items() if (kept := v - removed)},
+        )
+
+    def add(self, character: str, packages: dict, metadata: dict) -> None:
+        names = {key: metadata[key]["name"].strip() for key in packages}
+        counts = Counter(names.values())
+        indexed = {}
+        for key, name in names.items():
+            selector = name if counts[name] == 1 else f"{name} · {key}"
+            reference = f"{character}皮肤[{selector}]"
+            # 注册 PRTS 元数据时可能替换 local_* ID。下次重扫前仍按同一快照读目录。
+            directory = metadata[key]["directory"]
+            indexed[key] = _SkinPackage(key, reference, name, directory)
+            # 带 ID 的消歧选择器只在“角色皮肤[...]”内生效。
+            aliases = {key, name, directory.strip()}
+            for alias in aliases:
+                self.by_name.setdefault(alias, set()).add(reference)
+            for alias in aliases | {selector}:
+                self.selectors.setdefault((character, alias), {})[key] = reference
+        self.packages[character] = indexed
+        self.options[character] = sorted({p.reference for p in indexed.values()})
 
 
 class VoiceManager:
@@ -101,6 +169,8 @@ class VoiceManager:
             Dict[str, Dict[str, Any]],
         ] = {}
 
+        self._skin_lookup = _SkinLookup()
+
         # 持有者和等待者保留强引用；空闲锁自动回收，不淘汰正在使用的锁。
         self._download_slots = asyncio.Semaphore(self.DOWNLOAD_CONCURRENCY)
         self._download_locks = weakref.WeakValueDictionary()
@@ -161,6 +231,14 @@ class VoiceManager:
         except (OSError, ValueError) as exc:
             self._aliases_readable = False
             logger.warning(f"Alias storage is read-only until the next reload: {exc}")
+        self._index_operator_aliases()
+
+    def _index_operator_aliases(self) -> None:
+        # 精确大小写优先；折叠后有冲突时沿用第一个别称。
+        folded = {}
+        for alias, target in self.operator_aliases.items():
+            folded.setdefault(alias.casefold(), target)
+        self._folded_aliases = folded
 
     def _save_operator_aliases(self) -> bool:
         """Save aliases atomically, preserving the last readable copy.
@@ -203,11 +281,7 @@ class VoiceManager:
         value = character.strip()
         if value in self.operator_aliases:
             return self.operator_aliases[value]
-        folded = value.casefold()
-        for alias, target in self.operator_aliases.items():
-            if alias.casefold() == folded:
-                return target
-        return value
+        return self._folded_aliases.get(value.casefold(), value)
 
     def add_operator_alias(self, alias: str, character: str) -> Tuple[bool, str]:
         """添加并持久化一个干员别称。"""
@@ -219,19 +293,7 @@ class VoiceManager:
             return False, "干员名称不合法"
         if alias == character:
             return False, "别称不能与干员标准名相同"
-        previous = self.operator_aliases.get(alias)
-        previous_custom = self._custom_operator_aliases.get(alias)
-        self.operator_aliases[alias] = character
-        self._custom_operator_aliases[alias] = character
-        if not self._save_operator_aliases():
-            if previous is None:
-                self.operator_aliases.pop(alias, None)
-            else:
-                self.operator_aliases[alias] = previous
-            if previous_custom is None:
-                self._custom_operator_aliases.pop(alias, None)
-            else:
-                self._custom_operator_aliases[alias] = previous_custom
+        if not self._persist_alias(alias, character):
             return False, "别称保存失败，请检查数据目录权限"
         return True, f"已添加干员别称: {alias} -> {character}"
 
@@ -241,26 +303,27 @@ class VoiceManager:
         if alias not in self.operator_aliases:
             return False, "干员别称不存在"
 
-        previous = self.operator_aliases[alias]
-        previous_custom = self._custom_operator_aliases.get(alias)
-        if alias in constants.OPERATOR_ALIAS:
-            self.operator_aliases[alias] = constants.OPERATOR_ALIAS[alias]
-            self._custom_operator_aliases.pop(alias, None)
-            message = f"已恢复内置干员别称: {alias} -> {self.operator_aliases[alias]}"
-        else:
-            self.operator_aliases.pop(alias, None)
-            self._custom_operator_aliases.pop(alias, None)
-            message = f"已删除干员别称: {alias}"
-
-        if not self._save_operator_aliases():
-            # 保存失败时恢复内存状态，避免页面与运行时不一致。
-            self.operator_aliases[alias] = previous
-            if previous_custom is None:
-                self._custom_operator_aliases.pop(alias, None)
-            else:
-                self._custom_operator_aliases[alias] = previous_custom
+        if not self._persist_alias(alias, None):
             return False, "别称保存失败，请检查数据目录权限"
-        return True, message
+        if alias in constants.OPERATOR_ALIAS:
+            return True, f"已恢复内置干员别称: {alias} -> {self.operator_aliases[alias]}"
+        return True, f"已删除干员别称: {alias}"
+
+    def _persist_alias(self, alias: str, target: Optional[str]) -> bool:
+        """保存成功后才更新查询表；失败时保留原字典及大小写冲突的优先顺序。"""
+        previous = self._custom_operator_aliases
+        updated = previous.copy()
+        if target is None:
+            updated.pop(alias, None)
+        else:
+            updated[alias] = target
+        self._custom_operator_aliases = updated
+        if not self._save_operator_aliases():
+            self._custom_operator_aliases = previous
+            return False
+        self.operator_aliases = {**constants.OPERATOR_ALIAS, **updated}
+        self._index_operator_aliases()
+        return True
 
     def _load_skin_metadata(self) -> None:
         index_path = self.data_dir / "voice_index.json"
@@ -463,6 +526,24 @@ class VoiceManager:
 
         return None
 
+    def _scan_languages(self, root: Path) -> Dict[str, List[str]]:
+        """按原语言顺序只扫描存在的目录；Windows 上保留大小写兼容。"""
+        if not self._path_is_within(root, self.voices_dir):
+            return {}
+        try:
+            present = {name.casefold() for name in os.listdir(root)}
+        except OSError:
+            # 父目录不可列举时，仍尝试直接访问已知的语言子目录。
+            present = None
+        result = {}
+        for code in self.LANGUAGE_MAP:
+            if present is not None and code.casefold() not in present:
+                continue
+            voices = self._scan_language_dir(root / code)
+            if voices:
+                result[code] = voices
+        return result
+
     def _scan_language_dir(
         self,
         directory: Path,
@@ -474,7 +555,6 @@ class VoiceManager:
             return []
 
         found = []
-        allowed = set(self.VOICE_DESCRIPTIONS)
 
         # 目录本身已校验在语音树内；条目来自 scandir，名字不含路径分隔符，
         # 只需排除符号链接即可保证不越界，避免对每个文件做开销很大的 resolve()。
@@ -485,7 +565,7 @@ class VoiceManager:
                         name, suffix = os.path.splitext(entry.name)
                         if (
                             suffix.lower() == ".wav"
-                            and name in allowed
+                            and name in self._VOICE_ORDER
                             and not entry.is_symlink()
                             and entry.is_file(follow_symlinks=False)
                             and self._is_valid_wav_entry(entry)
@@ -645,121 +725,66 @@ class VoiceManager:
         ).hexdigest()[:12]
         return f"local_{digest}"
 
-    def _metadata_for_directory(
-        self,
-        character: str,
-        directory: str,
-    ) -> Tuple[str, Dict[str, Any]]:
-        packages = self.skin_metadata.setdefault(character, {})
+    def _scan_skin_packages(self, character: str, skin_root: Path) -> dict:
+        """只扫描 skin/包名/语言，跳过待迁移的 skin/语言 旧结构。"""
+        if not skin_root.is_dir() or not self._path_is_within(skin_root, self.voices_dir):
+            return {}
+        try:
+            skin_dirs = sorted(skin_root.iterdir(), key=lambda path: path.name)
+        except OSError:
+            return {}
 
-        for resource_id, info in packages.items():
-            if info.get("directory") == directory:
-                return resource_id, info
+        by_directory = {}
+        for key, info in self.skin_metadata.get(character, {}).items():
+            by_directory.setdefault(info["directory"], key)
 
-        resource_id = self._local_skin_resource_id(character, directory)
-        info = {
-            "name": directory,
-            "directory": directory,
-            "voice_keys": {},
-        }
-        packages[resource_id] = info
-        return resource_id, info
+        packages = {}
+        for skin_dir in skin_dirs:
+            directory = skin_dir.name
+            if (
+                directory in self.LANGUAGE_MAP
+                or not self._is_safe_component(directory, self.MAX_SKIN_ID_LENGTH)
+                or not skin_dir.is_dir()
+            ):
+                continue
+            languages = self._scan_languages(skin_dir)
+            if not languages:
+                continue
+            resource_id = by_directory.get(directory)
+            if resource_id is None:
+                resource_id = self._local_skin_resource_id(character, directory)
+                self.skin_metadata.setdefault(character, {})[resource_id] = {
+                    "name": directory, "directory": directory, "voice_keys": {},
+                }
+            packages[resource_id] = languages
+        return packages
 
-    def _skin_reference(
-        self,
-        character: str,
-        resource_id: str,
-        packages: Optional[Dict[str, Any]] = None,
-    ) -> Optional[str]:
-        """packages 为 None 时使用当前索引；扫描过程中需传入正在构建的皮肤包。"""
-        info = self.skin_metadata.get(character, {}).get(resource_id)
-
-        if not info:
-            return None
-
-        name = str(info.get("name", "")).strip()
-
-        if not name:
-            return None
-
-        same_name_ids = [
-            current_id
-            for current_id in (
-                self.skin_voice_index.get(character, {})
-                if packages is None
-                else packages
-            )
-            if self.skin_metadata.get(character, {}).get(current_id, {}).get("name")
-            == name
-        ]
-        selector = name if len(same_name_ids) <= 1 else f"{name} · {resource_id}"
-        return f"{character}皮肤[{selector}]"
+    def _skin_reference(self, character: str, resource_id: str) -> Optional[str]:
+        package = self._skin_lookup.packages.get(character, {}).get(resource_id)
+        return package.reference if package else None
 
     def _match_skin_packages(
-        self,
-        character: str,
-        selector: Optional[str],
-    ) -> Dict[str, Optional[str]]:
-        """本地皮肤包里能被 selector 匹配上的项：{资源 ID: 皮肤引用}，按索引顺序。
+        self, character: str, selector: Optional[str],
+    ) -> Dict[str, str]:
+        """匹配资源 ID、展示名、目录名或同名消歧选择器，保留扫描顺序。"""
+        if not selector:
+            return {}
+        return self._skin_lookup.selectors.get((character, selector), {}).copy()
 
-        selector 可以是资源 ID、展示名、目录名，或重名时带资源 ID 的引用选择器。
-        """
-        matched = {}
-        packages = self.skin_metadata.get(character, {})
-
-        for resource_id in self.skin_voice_index.get(character, {}):
-            info = packages.get(resource_id, {})
-            reference = self._skin_reference(character, resource_id)
-            aliases = {
-                resource_id,
-                str(info.get("name", "")).strip(),
-                str(info.get("directory", "")).strip(),
-                self._parse_character_reference(reference)[2] if reference else None,
-            }
-
-            if selector in aliases:
-                matched[resource_id] = reference
-
-        return matched
+    def skin_package(self, base: str, selector: Optional[str]) -> Optional[_SkinPackage]:
+        """读取规范皮肤引用的扫描快照，调用方负责各自的路径验证。"""
+        if not selector:
+            return None
+        lookup = self._skin_lookup
+        matches = lookup.selectors.get((base, selector), {})
+        key = next(iter(matches), None)
+        return lookup.packages.get(base, {}).get(key) if key else None
 
     def get_skin_options(self, character: str) -> List[str]:
-        """返回某角色当前确实有文件的具体皮肤引用。"""
-        options = []
-
-        for resource_id in self.skin_voice_index.get(character, {}):
-            reference = self._skin_reference(character, resource_id)
-
-            if reference:
-                options.append(reference)
-
-        return sorted(set(options))
+        return list(self._skin_lookup.options.get(character, ()))
 
     def get_skin_name_matches(self, skin_name: str) -> List[str]:
-        """按皮肤展示名反查当前本地可播放的皮肤引用。"""
-        skin_name = skin_name.strip()
-
-        if not skin_name:
-            return []
-
-        matches = []
-
-        for character, packages in self.skin_voice_index.items():
-            for resource_id in packages:
-                info = self.skin_metadata.get(character, {}).get(resource_id, {})
-                aliases = {
-                    str(info.get("name", "")).strip(),
-                    str(info.get("directory", "")).strip(),
-                    resource_id,
-                }
-
-                if skin_name not in aliases:
-                    continue
-
-                reference = self._skin_reference(character, resource_id)
-                if reference:
-                    matches.append(reference)
-
-        return sorted(set(matches))
+        return sorted(self._skin_lookup.by_name.get(skin_name.strip(), ()))
 
     def resolve_character_reference(
         self,
@@ -794,30 +819,19 @@ class VoiceManager:
 
             return None, skin_matches
 
-        packages = self.skin_voice_index.get(base_character, {})
+        if selector is not None:
+            matches = self._match_skin_packages(base_character, selector)
+            if matches:
+                choices = sorted(set(matches.values()))
+                return (choices[0], []) if len(choices) == 1 else (None, choices)
+            return None, self.get_skin_options(base_character)
+
         options = self.get_skin_options(base_character)
+        return (options[0], []) if len(options) == 1 else (None, options)
 
-        if not packages:
-            return None, []
-
-        if selector is None:
-            if len(options) == 1:
-                return options[0], []
-
-            return None, options
-
-        matches = sorted(
-            {
-                reference
-                for reference in self._match_skin_packages(base_character, selector).values()
-                if reference
-            }
-        )
-
-        if len(matches) == 1:
-            return matches[0], []
-
-        return None, matches or options
+    async def rescan(self, character: Optional[str] = None) -> None:
+        """Publish a complete index before leaving the download or scan lock."""
+        await wait_for_cleanup(asyncio.to_thread(self.scan_voice_files, character))
 
     def scan_voice_files(self, character: Optional[str] = None) -> None:
         """Refresh the full index or only the affected operator.
@@ -838,7 +852,9 @@ class VoiceManager:
         voice_files: Dict[str, Dict[str, List[str]]] = {}
         skin_voice_index: Dict[str, Dict[str, Dict[str, List[str]]]] = {}
 
+        lookup = _SkinLookup()
         if not self.voices_dir.is_dir():
+            self._skin_lookup = lookup
             self.voice_index = voice_index
             self.voice_files = voice_files
             self.skin_voice_index = skin_voice_index
@@ -850,16 +866,15 @@ class VoiceManager:
                 if not self._is_safe_component(only, self.MAX_CHARACTER_LENGTH):
                     return
                 character_dirs = [self.voices_dir / only]
-                voice_files = {
-                    k: v
-                    for k, v in self.voice_files.items()
-                    if self._base_character(k) != only
-                }
-                voice_index = {
-                    k: v for k, v in self.voice_index.items() if k in voice_files
-                }
+                # 索引键均由扫描器生成，无需重新解析其他角色的每一个引用。
+                voice_files = self.voice_files.copy()
+                voice_index = self.voice_index.copy()
                 skin_voice_index = self.skin_voice_index.copy()
                 skin_voice_index.pop(only, None)
+                for ref in (only, f"{only}皮肤", *self.get_skin_options(only)):
+                    voice_files.pop(ref, None)
+                    voice_index.pop(ref, None)
+                lookup = self._skin_lookup.without(only)
             else:
                 character_dirs = sorted(
                     self.voices_dir.iterdir(), key=lambda path: path.name
@@ -876,12 +891,7 @@ class VoiceManager:
                 continue
 
             character = character_dir.name
-            normal_languages = {}
-
-            for language in self.LANGUAGE_MAP:
-                voices = self._scan_language_dir(character_dir / language)
-                if voices:
-                    normal_languages[language] = voices
+            normal_languages = self._scan_languages(character_dir)
 
             self._record_flat_character(
                 character,
@@ -890,56 +900,12 @@ class VoiceManager:
                 voice_index,
             )
 
-            skin_root = character_dir / "skin"
-
-            if not skin_root.is_dir():
-                continue
-
-            packages: Dict[
-                str,
-                Dict[str, List[str]],
-            ] = {}
-
-            # 新目录：
-            # 角色/skin/实际目录名/语言/*.wav
-            # 角色/skin/语言/*.wav 属于待迁移旧结构，不再登记或播放。
-            try:
-                skin_dirs = sorted(
-                    skin_root.iterdir(),
-                    key=lambda path: path.name,
-                )
-            except OSError:
-                skin_dirs = []
-
-            for skin_dir in skin_dirs:
-                if (
-                    not skin_dir.is_dir()
-                    or skin_dir.name in self.LANGUAGE_MAP
-                    or not self._is_safe_component(
-                        skin_dir.name,
-                        self.MAX_SKIN_ID_LENGTH,
-                    )
-                ):
-                    continue
-
-                languages = {}
-
-                for language in self.LANGUAGE_MAP:
-                    voices = self._scan_language_dir(skin_dir / language)
-                    if voices:
-                        languages[language] = voices
-
-                if languages:
-                    resource_id, _ = self._metadata_for_directory(
-                        character,
-                        skin_dir.name,
-                    )
-                    packages[resource_id] = languages
-
+            packages = self._scan_skin_packages(character, character_dir / "skin")
             if not packages:
                 continue
 
             skin_voice_index[character] = packages
+            lookup.add(character, packages, self.skin_metadata[character])
 
             aggregate: Dict[
                 str,
@@ -958,19 +924,12 @@ class VoiceManager:
                         [],
                     ).extend(voices)
 
-                reference = self._skin_reference(
-                    character,
-                    resource_id,
-                    packages,
+                self._record_flat_character(
+                    lookup.packages[character][resource_id].reference,
+                    playable_languages,
+                    voice_files,
+                    voice_index,
                 )
-
-                if reference:
-                    self._record_flat_character(
-                        reference,
-                        playable_languages,
-                        voice_files,
-                        voice_index,
-                    )
 
             for language, voices in aggregate.items():
                 aggregate[language] = self._sort_voice_names(voices)
@@ -985,6 +944,7 @@ class VoiceManager:
         self.voice_index = voice_index
         self.voice_files = voice_files
         self.skin_voice_index = skin_voice_index
+        self._skin_lookup = lookup
         self.scan_generation += 1
         if only is None:
             self.last_scan_time = time.monotonic()
@@ -1208,32 +1168,19 @@ class VoiceManager:
                 f"{voice_name}.wav",
             )
         else:
-            resolved_selector = self._parse_character_reference(resolved)[2]
-            resource_id = next(
-                iter(self._match_skin_packages(base_character, resolved_selector)),
-                None,
-            )
-            directory = (
-                self.skin_metadata.get(base_character, {})
-                .get(resource_id, {})
-                .get("directory")
-            )
-
-            if (
-                resource_id is None
-                or not isinstance(directory, str)
-                or language
-                not in self.skin_voice_index.get(base_character, {}).get(
-                    resource_id,
-                    {},
-                )
-            ):
+            resolved_ref = self._parse_character_reference(resolved)
+            if not resolved_ref:
+                return None
+            package = self.skin_package(base_character, resolved_ref[2])
+            if not package or language not in self.skin_voice_index.get(
+                base_character, {}
+            ).get(package.resource_id, {}):
                 return None
 
             candidate = self._safe_path(
                 character_root,
                 "skin",
-                directory,
+                package.directory,
                 language,
                 f"{voice_name}.wav",
             )
@@ -1279,6 +1226,17 @@ class VoiceManager:
             ):
                 return language
         return "nodownload"
+
+    def playable_language(
+        self, character: str, voice: str, language: Optional[str], priority: List[str],
+    ) -> Optional[str]:
+        """绑定和语音池使用相同的文件检查；自动选择已经校验过目标台词。"""
+        if not voice:
+            return None
+        if not language or language == "auto":
+            code = self.choose_language(character, priority, voice)
+            return code if code in self.LANGUAGE_MAP else None
+        return language if self.get_voice_path(character, voice, language) else None
 
     @staticmethod
     def _legacy_language_from_label(label: str) -> str:
@@ -1404,6 +1362,31 @@ class VoiceManager:
 
         return payload if isinstance(payload, dict) else None
 
+    @staticmethod
+    def _cached_at(payload: dict, ttl: Optional[float] = None) -> Optional[float]:
+        """校验缓存时间戳；回退到旧缓存时可不限制年龄，但仍排除非法和未来值。"""
+        try:
+            stamp = float(payload.get("fetchedAt"))
+        except (ValueError, TypeError, OverflowError):
+            return None
+        now = time.time()
+        if 0 < stamp <= now and (ttl is None or now - stamp < ttl):
+            return stamp
+        return None
+
+    def _cached_catalog(self) -> Optional[dict]:
+        if self._operator_catalog is None:
+            cached = self._read_json_file(self.operator_catalog_file)
+            if cached is None or not isinstance(cached.get("items"), list):
+                return None
+            cached["items"] = [
+                item for item in cached["items"]
+                if isinstance(item, dict)
+                and self._is_safe_component(item.get("name"), self.MAX_CHARACTER_LENGTH)
+            ]
+            self._operator_catalog = cached
+        return self._operator_catalog
+
     async def get_operator_catalog(
         self,
         *,
@@ -1415,23 +1398,11 @@ class VoiceManager:
         "error": str | None}。刷新失败时继续返回旧缓存并标记 stale。
         """
         async with self._catalog_lock:
-            cached = self._operator_catalog
-
-            if cached is None:
-                cached = self._read_json_file(self.operator_catalog_file)
-
-                if cached is not None and not isinstance(cached.get("items"), list):
-                    cached = None
-
-                self._operator_catalog = cached
-
-            fresh = cached is not None and (
-                time.time() - float(cached.get("fetchedAt", 0))
-                < constants.OPERATOR_CATALOG_TTL
-            )
-
-            if fresh and not force_refresh:
-                return {**cached, "stale": False, "error": None}
+            cached = self._cached_catalog()
+            if cached is not None and not force_refresh:
+                stamp = self._cached_at(cached, constants.OPERATOR_CATALOG_TTL)
+                if stamp is not None:
+                    return {**cached, "fetchedAt": stamp, "stale": False, "error": None}
 
             try:
                 async with aiohttp.ClientSession(
@@ -1445,7 +1416,7 @@ class VoiceManager:
                 if cached is None:
                     return {"items": [], "fetchedAt": None, "stale": True, "error": str(exc)}
 
-                return {**cached, "stale": True, "error": str(exc)}
+                return {**cached, "fetchedAt": self._cached_at(cached), "stale": True, "error": str(exc)}
 
             items = [
                 item
@@ -1464,16 +1435,8 @@ class VoiceManager:
 
     def cached_operator_names(self) -> List[str]:
         """不发请求，只返回已缓存的干员名，用于聊天里的拼写提示。"""
-        catalog = self._operator_catalog
-
-        if catalog is None:
-            catalog = self._read_json_file(self.operator_catalog_file) or {}
-
-        return [
-            str(item.get("name", ""))
-            for item in catalog.get("items", [])
-            if isinstance(item, dict) and item.get("name")
-        ]
+        catalog = self._cached_catalog() or {}
+        return [item["name"] for item in catalog.get("items", [])]
 
     def _voice_text_path(self, character: str) -> Optional[Path]:
         if not self._is_safe_component(character, self.MAX_CHARACTER_LENGTH):
@@ -1502,19 +1465,20 @@ class VoiceManager:
         if path is None:
             return {}
 
-        cached = self._read_json_file(path)
-
-        if cached is not None and (
-            cached.get("version") == constants.VOICE_RECORD_VERSION and
-            time.time() - float(cached.get("fetchedAt", 0)) < constants.VOICE_TEXT_TTL
+        cached = self._read_json_file(path) or {}
+        texts = cached.get("texts")
+        if (
+            isinstance(texts, dict)
+            and cached.get("version") == constants.VOICE_RECORD_VERSION
+            and self._cached_at(cached, constants.VOICE_TEXT_TTL) is not None
         ):
-            return cached.get("texts") or {}
+            return texts
 
         try:
             record = await self._get_voice_record(base_character)
         except PRTSLookupError as exc:
             logger.debug(f"获取 {base_character} 的台词失败: {exc}")
-            return (cached or {}).get("texts") or {}
+            return texts if isinstance(texts, dict) else {}
 
         return record["texts"]
 
@@ -1750,7 +1714,19 @@ class VoiceManager:
                             remap_failed_languages.add(language)
                             logger.warning(f"下载失败 {display_name}/{language}/{item['voice']}: {message}")
 
-                    await asyncio.gather(*(download(item) for item in plan))
+                    # gather 在首个异常时不会自动停止其他下载。关闭会话、重扫之前
+                    # 必须等到所有任务退出，包括异常回调触发的取消清理。
+                    tasks = [asyncio.create_task(download(item)) for item in plan]
+                    group = asyncio.gather(*tasks)
+                    try:
+                        await asyncio.shield(group)
+                    except BaseException:
+                        for task in tasks:
+                            task.cancel()
+                        await wait_for_cleanup(
+                            asyncio.gather(group, *tasks, return_exceptions=True)
+                        )
+                        raise
 
                     for language in remap_seen_languages:
                         if language not in remap_failed_languages and (
@@ -1796,7 +1772,7 @@ class VoiceManager:
 
             finally:
                 if redirect_target is None:
-                    await asyncio.to_thread(self.scan_voice_files, base_character)
+                    await self.rescan(base_character)
 
         if redirect_target is not None:
             original = parsed[0].strip()
@@ -2028,7 +2004,7 @@ class VoiceManager:
             if not success:
                 logger.warning(f"Legacy migration deferred for {character}: {message}")
                 continue
-            await asyncio.to_thread(self.scan_voice_files, character)
+            await self.rescan(character)
             for (language, title), (source, digest, backup) in snapshots.items():
                 try:
                     matches = []
@@ -2131,7 +2107,7 @@ class VoiceManager:
                         f"{character} 的皮肤稳定索引暂未补齐，将在下次启动重试: {exc}"
                     )
 
-        await asyncio.to_thread(self.scan_voice_files)
+        await self.rescan()
 
         for character in pending:
             if any(
@@ -2203,7 +2179,7 @@ class VoiceManager:
                     complete = False
                     logger.warning(f"迁移补下载失败，保留重试任务: {message}")
 
-        await asyncio.to_thread(self.scan_voice_files)
+        await self.rescan()
 
         # 文件已经挪走的语言不再需要旧编号校正，避免这条记录永远清不掉。
         for character in {self._base_character(name) for name in moved}:
@@ -2866,12 +2842,10 @@ class VoiceManager:
             cached = self._read_json_file(self.voice_record_dir / f"{character}.json")
         if not isinstance(cached, dict) or cached.get("version") != constants.VOICE_RECORD_VERSION:
             return None
-        try:
-            fresh = 0 <= time.time() - float(cached.get("fetchedAt", 0)) < constants.VOICE_RECORD_TTL
-        except (TypeError, ValueError):
+        if self._cached_at(cached, constants.VOICE_RECORD_TTL) is None:
             return None
         record = cached.get("record")
-        if fresh and isinstance(record, dict) and record.get("paths") and record.get("files"):
+        if isinstance(record, dict) and record.get("paths") and record.get("files"):
             self._voice_records[character] = cached
             return record
         return None
@@ -2916,19 +2890,15 @@ class VoiceManager:
 
     async def ensure_assets(self) -> None:
         try:
-            missing = set()
-
-            for character in self.voice_index:
-                parsed = self._parse_character_reference(character)
-
-                if not parsed:
-                    continue
-
-                base_character = self.resolve_operator_alias(parsed[0])
-                avatar_path = self.assets_dir / f"{base_character}.png"
-
-                if not self._is_valid_png_file(avatar_path):
-                    missing.add(base_character)
+            operators = {
+                self.resolve_operator_alias(parsed[0])
+                for ref in self.voice_index
+                if (parsed := self._parse_character_reference(ref))
+            }
+            missing = {
+                base for base in operators
+                if not self._is_valid_png_file(self.assets_dir / f"{base}.png")
+            }
 
             if not missing:
                 return

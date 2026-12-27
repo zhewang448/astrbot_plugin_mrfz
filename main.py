@@ -16,6 +16,7 @@ from astrbot.api.star import Context, Star, StarTools, register
 from . import constants
 from .config import ConfigStore
 from .data_source import VoiceManager
+from .library import persist_binding
 from .renderer import VoiceRenderer
 from .voice_page import VoicePageManager
 
@@ -139,7 +140,7 @@ class MyPlugin(Star):
     async def _initialize_resources(self) -> None:
         try:
             # 首次扫描要读每个 WAV 的文件头，放到线程里，不在插件加载时阻塞事件循环。
-            await asyncio.to_thread(self.voice_mgr.scan_voice_files)
+            await self.voice_mgr.rescan()
             await self.voice_mgr.migrate_legacy_skin_directories(
                 self.plugin_config.download_languages,
             )
@@ -230,14 +231,15 @@ class MyPlugin(Star):
             and startup_task is not asyncio.current_task()
             and not startup_task.done()
         ):
-            await startup_task
+            # 单条指令或页面请求取消时，不能连带取消共享的初始化任务。
+            await asyncio.shield(startup_task)
 
         async with self._scan_lock:
             current_time = time.monotonic()
 
             last_scan = max(self._last_scan_time, self.voice_mgr.last_scan_time)
             if force or current_time - last_scan > constants.SCAN_CACHE_DURATION:
-                await asyncio.to_thread(self.voice_mgr.scan_voice_files)
+                await self.voice_mgr.rescan()
                 self._last_scan_time = current_time
 
                 logger.debug(f"执行文件扫描，下次扫描时间: {constants.SCAN_CACHE_DURATION}秒后")
@@ -992,26 +994,19 @@ class MyPlugin(Star):
 
         # 检查角色是否存在
         if character not in self.voice_mgr.voice_index:
-            all_names = list(self.voice_mgr.voice_index.keys())
-
             matches = difflib.get_close_matches(
                 character,
-                all_names,
+                self.voice_mgr.voice_index,
                 n=5,
                 cutoff=constants.FUZZY_MATCH_THRESHOLD,
             )
-
             guessed_character = None
-
-            if (
-                len(matches) > 1
-                and character not in self.voice_mgr.cached_operator_names()
-            ):
-                yield event.plain_result(
-                    "本地有多个相近档案，请指定完整名称：" + "、".join(matches)
-                )
-                return
             if matches and character not in self.voice_mgr.cached_operator_names():
+                if len(matches) > 1:
+                    yield event.plain_result(
+                        "本地有多个相近档案，请指定完整名称：" + "、".join(matches)
+                    )
+                    return
                 guessed_character = matches[0]
 
                 yield event.plain_result(
@@ -1276,27 +1271,10 @@ class MyPlugin(Star):
             yield event.plain_result("对应的角色、语言或语音文件不存在，无法绑定")
             return
 
-        marker = object()
-        previous = self.custom_mappings.get(
-            trigger,
-            marker,
-        )
-
-        self.custom_mappings[trigger] = {
-            "character": character,
-            "voice": voice,
-            "lang": lang_code,
-        }
-
-        if not self._save_custom_commands():
-            if previous is marker:
-                self.custom_mappings.pop(
-                    trigger,
-                    None,
-                )
-            else:
-                self.custom_mappings[trigger] = previous
-
+        binding = {"character": character, "voice": voice, "lang": lang_code}
+        if not persist_binding(
+            self.custom_mappings, self._save_custom_commands, trigger, binding
+        ):
             yield event.plain_result("绑定失败：无法保存配置，请检查权限")
             return
 
@@ -1332,11 +1310,9 @@ class MyPlugin(Star):
             yield event.plain_result("未找到该触发词")
             return
 
-        previous = self.custom_mappings.pop(trigger)
-
-        if not self._save_custom_commands():
-            self.custom_mappings[trigger] = previous
-
+        if not persist_binding(
+            self.custom_mappings, self._save_custom_commands, trigger, None
+        ):
             yield event.plain_result("解绑失败：无法保存配置，请检查权限")
             return
 
