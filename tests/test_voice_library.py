@@ -607,5 +607,5 @@ class VoiceLibraryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(mappings["go"], old)
 
     def test_release_versions(self):
-        self.assertEqual(data.constants.PLUGIN_VERSION, "4.0.0")
-        self.assertIn("version: v4.0.0", (REPO / "metadata.yaml").read_text("utf-8"))
+        self.assertEqual(data.constants.PLUGIN_VERSION, "4.0.1")
+        self.assertIn("version: v4.0.1", (REPO / "metadata.yaml").read_text("utf-8"))

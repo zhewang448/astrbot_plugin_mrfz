@@ -45,7 +45,7 @@ BRIDGE = """(() => {
     ready: async () => {},
     apiGet: async (route) => {
       if (route === 'page/config') return structuredClone(testSettings);
-      if (route === 'page/overview') return { version: '4.0.0', summary: {} };
+      if (route === 'page/overview') return { version: '4.0.1', summary: {} };
       if (route === 'page/archive') return {
         character: 'Operator', language: 'fr', availableLanguages: ['fy','cn','jp','us','kr','it','ru','de','es','fr'],
         voices: [], packages: [], permissions: {}

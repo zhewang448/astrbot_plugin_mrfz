@@ -2,7 +2,7 @@ name: astrbot_plugin_mrfz
 display_name: 明日方舟角色语音
 desc: 从 PRTS 获取干员及皮肤语音，支持台词搜索、语音池、收藏夹、听声猜干员与增量补全。
 short_desc: 明日方舟多语言语音播放、台词搜索与收藏管理。
-version: v4.0.0
+version: v4.0.1
 astrbot_version: ">=4.26,<5"
 author: bushikq
 repo: https://github.com/zhewang448/astrbot_plugin_mrfz
